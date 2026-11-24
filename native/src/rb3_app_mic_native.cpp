@@ -30,6 +30,11 @@
 //   RB3_APP_SUNG_MIC_UNPITCHED=0|1   (micwalk2) 0: stay silent on unpitched (spoken)
 //                                    notes, as a control; default 1 sings them at their
 //                                    nominal pitch like any other note
+//   RB3_APP_SUNG_MIC_OFFSET_MS=<ms>  (micwalk3) sing late by this many ms (negative: early):
+//                                    at song time t the mic sings what an on-time singer sang
+//                                    at t - ms, notes, tambourine taps and freestyle alike
+//   RB3_APP_SUNG_MIC_DETUNE_PART=<k> (micwalk3) apply _DETUNE to mic k only (a harmony walk
+//                                    with one singer off pitch); default -1 = every mic
 //
 // Once per note list, a `rb3-app-mic: song …` line summarises part 0 (notes,
 // unpitched notes, phrases, tambourine gems, freestyle sections) and the
@@ -70,6 +75,8 @@ const float kAmp = 4000.0f;   // fundamental amplitude (peak of the sum ~8300)
 bool gOn = false, gLog = false;
 float gDetune = 0.0f;
 bool gTamb = false, gFreestyle = false, gUnpitched = true;
+float gOffsetMs = 0.0f;
+int gDetunePart = -1;
 const float kTapMs = 60.0f;        // a tambourine tap's burst length
 const float kTapPitch = 72.0f;     // pitch of the tap burst
 const float kFreestylePitch = 60.0f;
@@ -85,6 +92,14 @@ void Summarise(VocalPlayer *vp) {
     const VocalNoteList *nl = vp->mVocalParts[0]->mVocalNoteList;
     if (nl == gSummarised) return;
     gSummarised = nl;
+    // The per-difficulty judging windows each VocalPart holds (SetDifficultyVariables).
+    for (size_t k = 0; k < vp->mVocalParts.size(); k++) {
+        const VocalPart *vpk = vp->mVocalParts[k];
+        printf("rb3-app-mic: part %d notes %d slop %.3f pitch_margin %.3f pitch_sigma %.4f "
+               "phrase_value %d\n", (int)k,
+               vpk->mVocalNoteList ? (int)vpk->mVocalNoteList->mNotes.size() : -1, vpk->mSlop,
+               vpk->mPitchMaximumDistance, vpk->mPitchSigma, vpk->mPhraseValue);
+    }
     int unp = 0;
     for (size_t i = 0; i < nl->mNotes.size(); i++)
         if (nl->mNotes[i].mUnpitchedNote) unp++;
@@ -172,13 +187,13 @@ private:
         if (!vp || mPart >= (int)vp->mVocalParts.size()) return 0.0f;
         const VocalNoteList *nl = vp->mVocalParts[mPart]->mVocalNoteList;
         if (!nl) return 0.0f;
-        float t = vp->GetCompensatedTime(ms);
+        float t = vp->GetCompensatedTime(ms) - gOffsetMs;
         float p = nl->PitchAt(t);
         if (p != 0.0f && !gUnpitched) {
             const VocalNote *n = nl->NoteAt(t);
             if (n && n->mUnpitchedNote) p = 0.0f;
         }
-        if (p != 0.0f) return p + gDetune;
+        if (p != 0.0f) return (gDetunePart < 0 || gDetunePart == mPart) ? p + gDetune : p;
         if (gTamb && mPart == 0) {
             // A tap: kTapMs of tone from each gem's time (gems are sorted ticks).
             const std::vector<int> &g = nl->mTambourineGems;
@@ -278,12 +293,15 @@ bool rb3_app_sung_mic_init() { // ring: native-real
     gFreestyle = EnvOn("RB3_APP_SUNG_MIC_FREESTYLE", false);
     gUnpitched = EnvOn("RB3_APP_SUNG_MIC_UNPITCHED", true);
     if (const char *c = getenv("RB3_APP_SUNG_MIC_COUNT")) gCount = atoi(c);
+    if (const char *o = getenv("RB3_APP_SUNG_MIC_OFFSET_MS")) gOffsetMs = (float)atof(o);
+    if (const char *d = getenv("RB3_APP_SUNG_MIC_DETUNE_PART")) gDetunePart = atoi(d);
     if (gCount < 1) gCount = 1;
     if (gCount > kMaxMics) gCount = kMaxMics;
     for (int i = 0; i < gCount; i++) gMics[i] = new Rb3AppSungMic(i);
     gChanged = true; // the first Synth::Poll runs MicClientMapper::HandleMicsChanged
-    printf("rb3-app-mic: sung mic on (%d mic(s), %d Hz, detune %.2f semitones, tamb %d freestyle %d "
-           "unpitched %d)\n", gCount, kRate, gDetune, gTamb, gFreestyle, gUnpitched);
+    printf("rb3-app-mic: sung mic on (%d mic(s), %d Hz, detune %.2f semitones (part %d), offset %.1f ms, "
+           "tamb %d freestyle %d unpitched %d)\n", gCount, kRate, gDetune, gDetunePart, gOffsetMs, gTamb,
+           gFreestyle, gUnpitched);
     return true;
 }
 
