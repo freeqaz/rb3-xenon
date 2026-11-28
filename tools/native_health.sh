@@ -33,7 +33,8 @@
 # that nothing re-reads.
 #
 # So this script does three things the link gate does not:
-#   1. RUNS EVERY native target (all 18, since W16-PE) on real data and FAILS on
+#   1. RUNS EVERY native target (all 18 since W16-PE; 19 since health19 added
+#      rb3-app's construct-only boot, 2026-11-28) on real data and FAILS on
 #      a crash, a hang, a nonzero exit, a [FAIL] line, or a run that exits 0
 #      without printing its completion line; counts gate verdicts where the
 #      target prints them. (Before W16-PE it ran 4 of 18, which is how
@@ -299,12 +300,24 @@ is_syscfg_target() {
 }
 syscfg_dump() { echo "$LOGDIR/native_health_syscfg_full_${1}_$SLUG.txt"; }
 
-run_target() {  # [--gated] NAME MARKER [--needs PATH]... -- ARGV...
+# --env K=V         extra environment for this target's run.
+# --audit-cwd DIR   the directory the file audit resolves the ledger's RELATIVE
+#                   names against, for a target that chdir()s before its first
+#                   open (rb3-app: main_app.cpp step 1). Default: this shell's cwd.
+# --allow CAT=GLOB  one more file-audit allow-list line for this target only.
+run_target() {  # [--gated] NAME MARKER [--needs PATH | --env K=V | --audit-cwd DIR | --allow CAT=GLOB]... -- ARGV...
     local gated=0
     if [ "${1:-}" = "--gated" ]; then gated=1; shift; fi
     local name="$1" marker="$2"; shift 2
-    local need missing="" fa_args=()
-    while [ "${1:-}" = "--needs" ]; do
+    local need missing="" fa_args=() xenv=()
+    while :; do
+        case "${1:-}" in
+        --env)       xenv+=("$2"); shift 2; continue ;;
+        --audit-cwd) fa_args+=(--cwd "$2"); shift 2; continue ;;
+        --allow)     fa_args+=(--allow-glob "$2"); shift 2; continue ;;
+        --needs)     ;;
+        *)           break ;;
+        esac
         need="$2"; shift 2
         [ -e "$need" ] || missing="${missing:-$need}"
         # File audit (W16-UC): the disc image is the disc, and every other
@@ -329,7 +342,7 @@ run_target() {  # [--gated] NAME MARKER [--needs PATH]... -- ARGV...
     # W16-UD: the drivers that boot retail's config off the disc dump what they
     # installed; the RETAIL CONFIG section below compares each dump with the
     # config rebuilt from the shipped .dtb files.
-    local cfgenv=(RB3_ASSETS="$ASSETS")
+    local cfgenv=(RB3_ASSETS="$ASSETS" ${xenv[@]+"${xenv[@]}"})
     if is_syscfg_target "$name"; then
         rm -f "$(syscfg_dump "$name")"
         cfgenv+=(RB3_CONFIG_DUMP="$(syscfg_dump "$name")")
@@ -394,6 +407,38 @@ run_target         rb3-frame   '^rb3-frame: OK '                                
 run_target --gated rb3-milo    '^RESULT: ALL GATES PASSED'   --needs "$ASSETS"         -- "$ASSETS" ui/track/gen/tracksystem_meshes.milo_xbox
 CFG_RENDER="$LOGDIR/native_health_render_out_$SLUG/syscfg_preinit.txt"; rm -f "$CFG_RENDER"
 run_target --gated rb3-render  '^RESULT: ALL GATES PASSED'   --needs "$ASSETS"         -- "$ASSETS" "$LOGDIR/native_health_render_out_$SLUG"
+# rb3-app, the 19th target (health19, 2026-11-28): the real App boot, construct
+# only. main_app.cpp runs App::App, every init step printing its own rb3_app_gates
+# line, then prints `RESULT: APP CONSTRUCTED` and exits 0; a gate that finds the
+# state wrong prints `  [FAIL] ` and `RESULT: GATE FAILED (<what>)`, rc 7, which
+# classify_run reads as EXIT (and the [FAIL] count as gates_fail). Until health19
+# rb3-app was linked here and run by nothing (runtime_total=18), which is how the
+# A34 poll-sorter gate sat at rc 7 on main from 436762d3f to f734e8c9f unseen.
+# The title update is passed EXPLICITLY rather than left to the binary's
+# auto-detect (compiled-in checkout paths): its two files are declared inputs,
+# so a box without them reads `nodata`, and the file audit sees them as INPUT.
+# TU5 is the default boot (the bare disc is the degraded mode: TU5's checksum
+# tables and patched scripts; 97 gates on TU5, 95 bare, 2026-11-24).
+TU5_DIR="${RB3_TU5_DIR:-$DIR/orig/45410914/tu5-package}"
+if [ -z "${RB3_TU5_DIR:-}" ] && [ ! -e "$TU5_DIR/gen/patch_xbox.hdr" ]; then
+    # orig/ is gitignored; a bare worktree finds the main checkout's copy.
+    _gcd="$(git -C "$DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+        && [ -e "${_gcd%/.git}/orig/45410914/tu5-package/gen/patch_xbox.hdr" ] \
+        && TU5_DIR="${_gcd%/.git}/orig/45410914/tu5-package"
+fi
+# The memory-unit store is a fresh empty directory per run (RB3_CONTENT_DIR),
+# never the box's default ~/.local/share/rb3-xenon/content, so the boot does not
+# depend on whatever saves an earlier walk left there; it is the one host path
+# besides the disc and TU5 that the audit admits (category memunit). A construct-
+# only boot writes nothing into it, so rmdir (empty dirs only) cleans it up.
+APP_CONTENT="$(mktemp -d "$LOGDIR/native_health_app_content_${SLUG}_XXXXXX")"
+run_target --gated rb3-app     '^RESULT: APP CONSTRUCTED$'   --needs "$ASSETS" \
+    --needs "$TU5_DIR/gen/patch_xbox.hdr" --needs "$TU5_DIR/gen/patch_xbox_0.ark" \
+    --env RB3_TITLE_UPDATE_DIR="$TU5_DIR" --env RB3_APP_CONSTRUCT_ONLY=1 \
+    --env RB3_CONTENT_DIR="$APP_CONTENT" \
+    --audit-cwd "$ASSETS" --allow "memunit=$APP_CONTENT" --allow "memunit=$APP_CONTENT/*" \
+    -- "$ASSETS"
+rmdir "$APP_CONTENT" 2>/dev/null || echo "             (rb3-app wrote into its content dir: kept at $APP_CONTENT)"
 
 # ---------------------------------------------------- BOOT CONFIG (W16-UA) --
 # Retail defines REGION_NA, HX_XBOX, HX_WIN, HX_NG and _SHIP before it reads any
@@ -409,7 +454,9 @@ run_target --gated rb3-render  '^RESULT: ALL GATES PASSED'   --needs "$ASSETS"  
 #      and rb3-render wrote must equal it line for line, macro line included.
 #      HX_WIN, HX_NG and REGION_NA gate no shipped content, so that macro line
 #      is the only place a missing one shows.
-# rb3-frame links only milo-engine and reads no DTA, so it has no row.
+# rb3-frame links only milo-engine and reads no DTA, so it has no row. rb3-app
+# has none either: it boots through the real App/SystemPreInit, which defines
+# the macros itself, and prints no boot-macros line (its gates cover the boot).
 echo
 echo "--- boot config: do the native targets read the config the console reads? ---"
 BOOT_MACRO_TARGETS=(rb3-dta rb3-song rb3-midi rb3-gem rb3-hit rb3-score rb3-score2
