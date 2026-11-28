@@ -105,6 +105,9 @@ NON_STUB_RE = re.compile(
     r"rb3_app_chartplay\.cpp|"
     # micwalk: rb3-app's opt-in synthetic sung mic (RB3_APP_SUNG_MIC); off when unset.
     r"rb3_app_mic_native\.cpp|"
+    # rbx-mac-codex: rb3-app's opt-in playtest timeline and F8 frame capture (telemetry only,
+    # no game-clock or input change); no stubs.
+    r"rb3_app_playtest\.cpp|"
     # stubring: rb3-app's ported bodies for in-scope link stubs (VMX intrinsics,
     # PlatformMgr::SwapUserPads/IsGuestOnlineID, XRemapUserDevices,
     # DmCaptureStackBackTrace); real bodies, nothing aborts.
@@ -264,7 +267,9 @@ def ring_map(stub):
             if not m:
                 continue
             code = line[:m.start()]
-            a = re.search(r'__asm__\("([^"]+)"\)', code)
+            # the asm-label form: bare __asm__("sym"), or RB3_ASM_LABEL("sym") (rb3_asm_label.h,
+            # since b0c1be215: it adds Mach-O's leading underscore on macOS).
+            a = re.search(r'(?:__asm__|RB3_ASM_LABEL)\("([^"]+)"\)', code)
             if a:
                 names[a.group(1)] = m.group(1)
                 continue
