@@ -2310,8 +2310,10 @@ void rb3_app_check_typeprops_remove_one() { // ring: native-real
 // zeroes it (char/CharPollable.h, HX_NATIVE), and sSearchID is >= 1 inside
 // every search (Sort and ChangedBy increment it first). The check makes the
 // garbage deterministic: two Deps are placement-built over bytes holding the
-// next search's ID, chained a -> f -> target, and ChangedBy(a, target) must
-// find the target. A Dep() that leaves searchID alone early-outs at a (rc 7).
+// next search's ID, chained a -> f -> target, and ChangedBy(target, a) must
+// find the target. ChangedBy(x, y) has retail's roles (436762d3f): mTarget = x,
+// and the walk starts at y's changed-by chain, so the search runs a -> f ->
+// target. A Dep() that leaves searchID alone early-outs at a (rc 7).
 // Then a real mDeps[] node must start at 0. Keys are compared, never
 // dereferenced.
 #include "char/CharPollable.h"
@@ -2342,11 +2344,11 @@ void rb3_app_check_poll_sorter_search_id() {
     a->changedBy.push_back(f);
     f->changedBy.push_back(&target);
     int freshA = a->searchID, freshF = f->searchID;
-    bool found = sorter.Changed(a, &target);
+    bool found = sorter.Changed(&target, a);
     bool searched = A34Sorter::SearchID() == next; // the search we pre-filled for
     bool stamped = a->searchID == next && f->searchID == next;
     // A second search over the same chain: the stamps are the old ID now.
-    bool again = sorter.Changed(a, &target);
+    bool again = sorter.Changed(&target, a);
     // A real map node, keyed by an address that is never dereferenced.
     A34Dep &node = sorter.Node(reinterpret_cast<Hmx::Object *>(&target));
     int nodeID = node.searchID;
@@ -2355,7 +2357,7 @@ void rb3_app_check_poll_sorter_search_id() {
     char what[384];
     snprintf(what, sizeof what,
              "poll sorter search id: fresh deps over bytes = next id %d read %d %d (want 0 0); "
-             "ChangedBy(a, target) through a -> f -> target found %d, search id %d, both stamped "
+             "ChangedBy(target, a) through a -> f -> target found %d, search id %d, both stamped "
              "%d; second search found %d; fresh mDeps node %d (want 1 1 1 1 0)",
              next, freshA, freshF, (int)found, (int)searched, (int)stamped, (int)again, nodeID);
     if (freshA == 0 && freshF == 0 && found && searched && stamped && again && nodeID == 0) {
