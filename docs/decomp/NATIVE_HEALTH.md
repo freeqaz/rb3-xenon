@@ -1,7 +1,8 @@
 # Native health — collected measurement and its committed baseline
 
-**Latest baseline: 2026-11-22, `rb3-app` — the link gate has 19 targets, the runtime stage
-still 18; see [the rb3-app section at the end](#rb3-app-2026-11-22--the-19th-link-target).**
+**Latest baseline: 2026-11-28, health19 — rb3-app's construct-only boot is the 19th RUNTIME
+target (`runtime_total=19`); see [the health19 section at the end](#health19-2026-11-28--rb3-app-is-run).**
+(Before it: 2026-11-22, `rb3-app` — the link gate has 19 targets, the runtime stage still 18.)
 (Before it: lane W16-PE, 2026-10-06, off `6f1d1d794`, which first ran all 18 targets.)
 The sections below are dated records; the "Only 3 of 18 targets" runtime table is
 superseded by it.
@@ -864,3 +865,18 @@ NATIVE_HEALTH_RESULT verdict=PASS link=PASS link_verified=19 link_expected=19 li
 ```
 
 rb3-render's 11 frames are byte-identical to the run before these branches.
+
+# health19 (2026-11-28) — rb3-app is run
+
+Full record: [`HEALTH19_RB3APP_RUNTIME_TARGET_2026-11-28.md`](HEALTH19_RB3APP_RUNTIME_TARGET_2026-11-28.md).
+`native_health.sh` now runs `rb3-app` with `RB3_APP_CONSTRUCT_ONLY=1` over TU5 (marker
+`RESULT: APP CONSTRUCTED`, 97 gates); any rb3-app `[FAIL]` gate exits 7 and fails the run. Shown
+by reversing the A34 fix (3eedfab80) in a scratch tree: `runtime_failed=rb3-app:exit`, rc 1.
+
+```
+NATIVE_GATE_RESULT verdict=PASS expected=19 verified=19 skipped=0 partial=0 failed=0 rc=0
+NATIVE_HEALTH_RESULT verdict=PASS link=PASS link_verified=19 link_expected=19 link_skipped=0 runtime=PASS runtime_ran=19 runtime_total=19 gates_pass=711 gates_fail=0 unrunnable=none selftest=PASS scatter_unlinked=10 scatter_dirb=1 scatter_multihost=10 rc=0 handpose_controls=3/3 handpose_baseline_fail=1 runtime_crashed=0 runtime_failed=none retail_config=12/12 unhandled_calls=0
+```
+
+⚠ Measured with `NATIVE_HEALTH_TIMEOUT=600`: at the 120 s default rb3-render timed out once on a
+saturated box (load 59-71), 370 of its 417 gates in.
