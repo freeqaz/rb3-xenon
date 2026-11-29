@@ -94,8 +94,25 @@ private:
         const auto *axes = glfwGetJoystickAxes(id, &axisCount);
         if (!buttons || buttonCount < 10 || !hats || hatCount < 1 || !axes || axisCount < 3)
             return {};
+#ifdef __linux__
+        // Linux binds 12BA:0100 to hid-sony, whose instrument_keymap turns HID
+        // usages 1..13 into BTN_WEST, SOUTH, EAST, NORTH, TL, TR, TL2, TR2,
+        // SELECT, START, THUMBL, THUMBR, MODE; GLFW numbers buttons in BTN code
+        // order (SOUTH 304, EAST 305, NORTH 307, WEST 308, TL 310, ...). Put
+        // them back in usage order, which DecodeCrkdGuitar indexes: only the
+        // first four move (usage 1 is GLFW 3, usages 2-4 are GLFW 0-2);
+        // usages 5-10 are GLFW 4-9 either way.
+        unsigned char usage[10];
+        usage[0] = buttons[3];
+        usage[1] = buttons[0];
+        usage[2] = buttons[1];
+        usage[3] = buttons[2];
+        for (int i = 4; i < 10; ++i) usage[i] = buttons[i];
+        return DecodeCrkdGuitar(usage, hats[0], axes[2]);
+#else
         // Cocoa enumerates X, Y, Z and Rz for this HID descriptor. Use only Z.
         return DecodeCrkdGuitar(buttons, hats[0], axes[2]);
+#endif
     }
 
     std::array<int, PadCount> mJoysticks;
