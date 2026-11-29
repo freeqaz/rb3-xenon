@@ -47,6 +47,9 @@
 #if defined(__APPLE__) || defined(__linux__)
 #include "CrkdGuitar.h"
 #endif
+#ifdef __linux__
+#include "HxDrums.h"
+#endif
 #include "xdk/xapilibi/xinput.h"
 #include <cstdio>
 #include <cstdlib>
@@ -76,6 +79,37 @@ BYTE PadSubType();
 milo::CrkdGuitars<kNumJoypads> gCrkdGuitars;
 bool gCrkdActive[kNumJoypads];
 unsigned gLastOverdriveInputs[kNumJoypads];
+#endif
+#ifdef __linux__
+milo::HxDrumKits<kNumJoypads> gHxDrums;
+bool gDrumActive[kNumJoypads];
+
+// A Harmonix 360 drum kit (HxDrums.h) drives its pad as the XInput drum kit it
+// is: XInputGetCapabilities reports subtype 8, which SetupHXDrums reads as
+// kJoypadXboxDrumsRb2 (hx_drums_xbox_rb2), and the buttons and velocity sticks
+// pass through in 360 order.
+void ReadHxDrums(int pad, const milo::HxDrumState &kit, bool assign) {
+    const bool active = assign && kit.connected;
+    if (gDrumActive[pad] != active) {
+        gDrumActive[pad] = active;
+        JoypadInvalidateXinputCaps(pad);
+    }
+    if (!active) return;
+    static const int kBits[11] = {kPad_Xbox_A,  kPad_Xbox_B, kPad_Xbox_X, kPad_Xbox_Y,
+                                  kPad_Xbox_LB, kPad_Xbox_RB, kPad_Select, kPad_Start,
+                                  -1 /* Guide */, kPad_Xbox_LS, kPad_Xbox_RS};
+    JoypadNativePadState &state = gPad[pad];
+    state = JoypadNativePadState{};
+    state.connected = true;
+    state.hasSticks = true;
+    memcpy(state.sticks, kit.sticks, sizeof state.sticks);
+    for (int i = 0; i < 11; ++i)
+        if ((kit.buttons & (1u << i)) && kBits[i] >= 0) state.buttons |= 1u << kBits[i];
+    if (kit.hat & GLFW_HAT_UP) state.buttons |= 1u << kPad_DUp;
+    if (kit.hat & GLFW_HAT_DOWN) state.buttons |= 1u << kPad_DDown;
+    if (kit.hat & GLFW_HAT_LEFT) state.buttons |= 1u << kPad_DLeft;
+    if (kit.hat & GLFW_HAT_RIGHT) state.buttons |= 1u << kPad_DRight;
+}
 
 // Extra guitar bindings for the Mac launcher's keyboard fallback. Keep the
 // engine's normal menu keys and leave physical controllers on their own path.
@@ -377,11 +411,25 @@ void JoypadPoll() {
 #if defined(__APPLE__) || defined(__linux__)
     if (gNativeWindow) gCrkdGuitars.Poll();
 #endif
+#ifdef __linux__
+    if (gNativeWindow) {
+        bool taken[kNumJoypads];
+        for (int pad = 0; pad < kNumJoypads; pad++)
+            taken[pad] = gCrkdGuitars[pad].connected || gExtra[pad].on;
+        gHxDrums.Poll(taken);
+    }
+#endif
     for (int pad = 0; pad < kNumJoypads; pad++) {
         JoypadNativeSourceRead(pad, &gPad[pad]);
 #if defined(__APPLE__) || defined(__linux__)
         ReadCrkdGuitar(pad, gCrkdGuitars[pad], gNativeWindow && !gExtra[pad].on, poll);
+#ifdef __linux__
+        ReadHxDrums(pad, gHxDrums[pad], gNativeWindow && !gExtra[pad].on && !gCrkdActive[pad]);
+        if (pad == 0 && gNativeWindow && !gCrkdActive[0] && !gDrumActive[0])
+            ReadKeyboardGuitar(gPad[0]);
+#else
         if (pad == 0 && gNativeWindow && !gCrkdActive[0]) ReadKeyboardGuitar(gPad[0]);
+#endif
 #endif
         if (gExtra[pad].on) { // RB3_APP_EXTRA_PADS: this pad is its own script's
             gPad[pad] = JoypadNativePadState();
@@ -585,10 +633,18 @@ DWORD XInputGetCapabilities(DWORD pad, DWORD, XINPUT_CAPABILITIES *caps) {
 #else
     const bool guitar = false;
 #endif
-    if (!extra && !guitar && !JoypadNativeSourceConnected((int)pad)) return 1167;
+#ifdef __linux__
+    const bool drums = !extra && !guitar && gDrumActive[pad];
+#else
+    const bool drums = false;
+#endif
+    if (!extra && !guitar && !drums && !JoypadNativeSourceConnected((int)pad)) return 1167;
     memset(caps, 0, sizeof(*caps));
     caps->Type = 1;
-    caps->SubType = extra ? gExtra[pad].subtype : (guitar ? 6 : PadSubType());
+    caps->SubType = extra ? gExtra[pad].subtype : (guitar ? 6 : drums ? 8 : PadSubType());
+    // SetupHXDrums: sThumbRX >= 0x100 is an RB2-or-later kit (kJoypadXboxDrumsRb2,
+    // velocities on LX/LY/RX/RY for red/yellow/blue/green).
+    if (drums) caps->Gamepad.sThumbRX = 0x100;
     if (caps->SubType == 25) caps->Gamepad.sThumbLY = 0x1530; // the 22-fret pro guitar
     return 0;
 }
