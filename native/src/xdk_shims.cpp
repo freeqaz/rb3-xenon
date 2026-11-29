@@ -1239,7 +1239,7 @@ DWORD XContentCreateEx(DWORD, LPCSTR szRootName, const XCONTENT_DATA *pContentDa
             fclose(f);
         }
     }
-#if defined(RB3_NATIVE_APP) && defined(__APPLE__)
+#if defined(RB3_NATIVE_APP) && (defined(__APPLE__) || defined(__linux__))
     if (pdwLicenseMask && exists && pContentData->dwContentType == 2) {
         extern uint32_t NativePackedLicenseMask(const std::string &);
         *pdwLicenseMask = NativePackedLicenseMask(dir);
