@@ -412,14 +412,6 @@ _ZN16ModifySessionJobC1EPvjjj: // ring: online-netsession
     leaq .Lname_31(%rip), %rsi
     jmp rb3_app_stub_reached
 
-// Movie::SetTimeCallback(float (*)())
-.globl _ZN5Movie15SetTimeCallbackEPFfvE
-.type _ZN5Movie15SetTimeCallbackEPFfvE,@function
-_ZN5Movie15SetTimeCallbackEPFfvE: // ring: a2-movie
-    leaq .Lring_a2_movie(%rip), %rdi
-    leaq .Lname_32(%rip), %rsi
-    jmp rb3_app_stub_reached
-
 // NetLoaderXbox::NetLoaderXbox(String const&)
 .globl _ZN13NetLoaderXboxC1ERK6String
 .type _ZN13NetLoaderXboxC1ERK6String,@function
