@@ -108,6 +108,9 @@ NON_STUB_RE = re.compile(
     # rbx-mac-codex: rb3-app's opt-in playtest timeline and F8 frame capture (telemetry only,
     # no game-clock or input change); no stubs.
     r"rb3_app_playtest\.cpp|"
+    # rbdlc/rbx-mac-codex: rb3-app's packed STFS DLC reader (real bodies over the importer's
+    # sqlite index; linked on macOS and, since rb3x-play, Linux); no stubs.
+    r"rb3_app_packed_content\.cpp|"
     # stubring: rb3-app's ported bodies for in-scope link stubs (VMX intrinsics,
     # PlatformMgr::SwapUserPads/IsGuestOnlineID, XRemapUserDevices,
     # DmCaptureStackBackTrace); real bodies, nothing aborts.
