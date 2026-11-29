@@ -2957,6 +2957,19 @@ if(RB3X_BUILD_ENGINE)
         target_sources(rb3-app PRIVATE src/rb3_app_packed_content.cpp)
         target_link_libraries(rb3-app PRIVATE SQLite::SQLite3)
     endif()
+    if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Remote DLC packs streamed from tools/rb3_dlc/dlc_server.py (opt-in at
+        # run time with RB3_DLC_URL). The system libcurl: macOS ships it in the
+        # SDK, Linux distros as libcurl. Without it rb3-app builds as before.
+        find_package(CURL QUIET)
+        if(CURL_FOUND)
+            target_sources(rb3-app PRIVATE src/rb3_app_remote_dlc.cpp)
+            target_link_libraries(rb3-app PRIVATE CURL::libcurl)
+            target_compile_definitions(rb3-app PRIVATE RB3_REMOTE_DLC=1)
+        else()
+            message(STATUS "rb3-app: libcurl not found, remote DLC (RB3_DLC_URL) compiled out")
+        endif()
+    endif()
     if(APPLE)
         # ld64 has no --wrap. Redirect rb3-app's undefined references
         # after compilation, including the libc++ spelling of steady_clock.

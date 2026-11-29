@@ -1,0 +1,25 @@
+# systemd --user unit for tools/rb3_dlc/dlc_server.py (rb3-app remote DLC).
+# Install (not enabled by default):
+#   mkdir -p ~/.config/systemd/user
+#   cp tools/rb3_dlc/rb3-dlc-server.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now rb3-dlc-server
+# It listens on 127.0.0.1:8423; nginx's `location ^~ /rb3/dlc/` proxies to it.
+# ExecStart names the main checkout; edit the path if the repo lives elsewhere.
+[Unit]
+Description=rb3-app DLC server (Rock Band STFS packs over HTTP)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/code/milohax/rb3-xenon/tools/rb3_dlc/dlc_server.py --bind 127.0.0.1 --port 8423 --quiet
+Restart=on-failure
+RestartSec=5
+Nice=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadOnlyPaths=/srv/torrents/cold-archive
+ReadWritePaths=%h/.cache/rb3-dlc-server
+
+[Install]
+WantedBy=default.target

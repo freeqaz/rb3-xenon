@@ -114,6 +114,9 @@ NON_STUB_RE = re.compile(
     # rb3e-native: rb3-app's native RB3Enhanced layer (RB3E DTA macros and functions with
     # real bodies, rb3.ini settings); on only under RB3 Deluxe or RB3_APP_RB3E=1; no stubs.
     r"rb3_app_rb3e\.cpp|"
+    # rb3-dlc-stream: rb3-app's remote DLC packs (catalog sync + libcurl Range reads into a
+    # disk cache; opt-in with RB3_DLC_URL, linked when CMake finds libcurl); no stubs.
+    r"rb3_app_remote_dlc\.cpp|"
     # stubring: rb3-app's ported bodies for in-scope link stubs (VMX intrinsics,
     # PlatformMgr::SwapUserPads/IsGuestOnlineID, XRemapUserDevices,
     # DmCaptureStackBackTrace); real bodies, nothing aborts.

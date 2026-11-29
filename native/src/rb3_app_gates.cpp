@@ -441,6 +441,7 @@ Rb3AppContentRefreshProbe gRb3AppContentProbe;
 } // namespace
 extern "C" int rb3_app_xdk_live_enum_handles();
 extern "C" const char *rb3_app_xdk_package_dir();
+extern "C" void rb3_app_xdk_remote_dlc_sync();
 // Package directories in the store: a directory entry <name> with a regular
 // file <name>.xcontent beside it. A missing store directory holds none.
 // skipIgnored drops the names XboxContentMgr::PollRefresh ignores (the profile
@@ -468,6 +469,7 @@ static int rb3_app_count_package_dirs(const std::string &base, bool skipIgnored 
 }
 static void rb3_app_check_content_refresh() { // ring: native-real
     bool isXbox = dynamic_cast<XboxContentMgr *>(&TheContentMgr) != nullptr;
+    rb3_app_xdk_remote_dlc_sync(); // RB3_DLC_URL: the store holds the remote packs before the count
     const std::string packageDir = rb3_app_xdk_package_dir();
     // XboxContentMgr also mounts public saved games (type 1, enumerator 5) that
     // are not on its ignored list, e.g. an installed RB1 export.
