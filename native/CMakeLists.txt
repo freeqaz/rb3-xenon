@@ -2722,6 +2722,9 @@ if(RB3X_BUILD_ENGINE)
         ${_rb3_app_stubs}
         # Real native definitions of the globals dta_link_stubs.s used to zero.
         ${CMAKE_SOURCE_DIR}/src/rb3_app_native_glue.cpp
+        # Native RB3Enhanced layer (RB3E DTA macros + functions, rb3.ini
+        # settings); on only under RB3 Deluxe or RB3_APP_RB3E=1.
+        ${CMAKE_SOURCE_DIR}/src/rb3_app_rb3e.cpp
         # profpic: the D3D texture calls of ProfilePicture's gamer-picture
         # fetch, backed by engine RndTex objects (retail 0x82B903B8 creates
         # the texture before the read, so there is no texture-less path).
@@ -2943,7 +2946,7 @@ if(RB3X_BUILD_ENGINE)
     set(_rb3_app_wrap_syms _ZN6Symbol4InitEv _Z10SystemPollb _Z8SeedRandi
         _ZNSt6chrono3_V212steady_clock3nowEv
         _Z10ThreadCallPFivEPFviE _Z10ThreadCallP14ThreadCallback
-        _Z14ThreadCallPollv ${_rb3_app_gate_syms})
+        _Z14ThreadCallPollv _Z13DataInitFuncsv ${_rb3_app_gate_syms})
     if(APPLE)
         target_sources(rb3-app PRIVATE src/rb3_app_packed_content.cpp)
         target_link_libraries(rb3-app PRIVATE sqlite3)

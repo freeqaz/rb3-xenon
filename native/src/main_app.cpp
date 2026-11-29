@@ -41,6 +41,8 @@
 #include <csignal>
 #include <unistd.h>
 #include <GLFW/glfw3.h>
+#include <vector>
+#include "rb3_app_rb3e.h"
 #include "App.h"
 #include "ui/UI.h"
 #include "ui/UIScreen.h"
@@ -626,9 +628,17 @@ int main(int argc, char **argv) {
     printf("rb3-app: data %s\n", data);
     rb3_app_gate("main.chdir");
     // argv for App: the program name plus everything after the data dir.
-    int appArgc = argc > 1 ? argc - 1 : argc;
-    char **appArgv = argc > 1 ? argv + 1 : argv;
-    appArgv[0] = argv[0];
+    Rb3ENativeSaveArgv(argc, argv); // {rb3e_relaunch_game} re-execs with this
+    std::vector<char *> appArgs(1, argv[0]);
+    for (int i = 2; i < argc; i++) appArgs.push_back(argv[i]);
+    // Native RB3Enhanced layer (rb3_app_rb3e.cpp): when it is on, App's argv
+    // carries `-define RB3E -define RB3E_HAS_VERSION`, which PreInitSystem's
+    // OptionStr("define") loop turns into DTA macros -- where RB3E's own
+    // DefinesHook injects them. Off (plain TU5): nothing is appended.
+    Rb3ENativeAppendDefines(appArgs);
+    int appArgc = (int)appArgs.size();
+    appArgs.push_back(nullptr);
+    char **appArgv = appArgs.data();
     // A49: rb3-app marks its RndText glyph pages (rndobj/Text.cpp, HX_NATIVE), so
     // the engine draws only those as text; an unnamed mesh that is not a page
     // (WorldCrowd's impostor cards, spotlight beams, ribbons, gem tails) shades
