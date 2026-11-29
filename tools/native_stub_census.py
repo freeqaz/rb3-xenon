@@ -111,6 +111,9 @@ NON_STUB_RE = re.compile(
     # rbdlc/rbx-mac-codex: rb3-app's packed STFS DLC reader (real bodies over the importer's
     # sqlite index; linked on macOS and, since rb3x-play, Linux); no stubs.
     r"rb3_app_packed_content\.cpp|"
+    # rb3e-native: rb3-app's native RB3Enhanced layer (RB3E DTA macros and functions with
+    # real bodies, rb3.ini settings); on only under RB3 Deluxe or RB3_APP_RB3E=1; no stubs.
+    r"rb3_app_rb3e\.cpp|"
     # stubring: rb3-app's ported bodies for in-scope link stubs (VMX intrinsics,
     # PlatformMgr::SwapUserPads/IsGuestOnlineID, XRemapUserDevices,
     # DmCaptureStackBackTrace); real bodies, nothing aborts.

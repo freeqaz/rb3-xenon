@@ -19,6 +19,9 @@
 #include "utl/UTF8.h"
 #include <ctype.h>
 #include "os/Timer.h"
+#ifdef HX_NATIVE
+#include "utl/NativeRb3E.h"
+#endif
 
 Timer gSongLoadTimer;
 
@@ -1518,7 +1521,19 @@ void SongParser::SetMidiReader(MidiReader *reader) {
     }
 }
 
+#ifdef HX_NATIVE
+// Native RB3E: mod_double_bass runs after the retail mapping, as RB3E's
+// SongParserPitchToSlotHook does (utl/NativeRb3E.h).
 int SongParser::PitchToSlot(int pitch, int &diff, int tick) const {
+    int slot = PitchToSlotRetail(pitch, diff, tick);
+    if (NativeRb3EPitchToSlot)
+        NativeRb3EPitchToSlot((int)mTrackType, pitch, diff, slot);
+    return slot;
+}
+int SongParser::PitchToSlotRetail(int pitch, int &diff, int tick) const {
+#else
+int SongParser::PitchToSlot(int pitch, int &diff, int tick) const {
+#endif
     // Retail (0x82783C20) opens with a function-local static Symbol keys
     // (guard 0x82E06408 bit 0x1, storage 0x82E06404) that the body never
     // reads again -- its consumer was a MILO_* retail no-op'd. Declared and

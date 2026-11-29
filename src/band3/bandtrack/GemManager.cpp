@@ -33,6 +33,9 @@
 #include "utl/Symbols2.h"
 #include "utl/Symbols4.h"
 #include "utl/TimeConversion.h"
+#ifdef HX_NATIVE
+#include "utl/NativeRb3E.h"
+#endif
 
 // Retail RB3 compiled this TU's MILO_WARN with arguments evaluated for side
 // effects (the global sizeof()-form strips arg evaluation). Mirror MILO_FAIL's
@@ -1611,6 +1614,10 @@ void GemManager::ClearMissedPhrases() {
 }
 
 TrackWidget *GemManager::GetWidgetByName(Symbol name) {
+#ifdef HX_NATIVE
+    if (NativeRb3EGemWidget) // native RB3E: mod_color_shuffle
+        name = NativeRb3EGemWidget(name);
+#endif
     if (mWidgets.find(name) == mWidgets.end()) {
         mWidgets[name] = mTrackDir->Find<TrackWidget>(name.Str(), true);
     }

@@ -638,8 +638,12 @@ extern "C" void __wrap__Z12GameModeInitv(void) { // ring: native-real
 }
 
 extern "C" void __real__ZN11ModifierMgr4InitEv(void);
+void Rb3ENativeBeforeModifierMgrInit(); // rb3_app_rb3e.cpp (native RB3E extra modifiers)
+void Rb3ENativeAfterModifierMgrInit(); // rb3_app_rb3e.cpp (RB3_APP_RB3E_MODS test seam)
 extern "C" void __wrap__ZN11ModifierMgr4InitEv(void) { // ring: native-real
+    Rb3ENativeBeforeModifierMgrInit();
     __real__ZN11ModifierMgr4InitEv();
+    Rb3ENativeAfterModifierMgrInit();
     rb3_app_gate("ModifierMgr::Init()");
 }
 

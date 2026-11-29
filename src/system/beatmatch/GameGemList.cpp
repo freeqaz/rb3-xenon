@@ -4,6 +4,9 @@
 #include "utl/Std.h"
 #include <algorithm>
 #include <math.h>
+#ifdef HX_NATIVE
+#include "utl/NativeRb3E.h"
+#endif
 
 // STLport-only template specializations of internal sort helpers
 // (`__unguarded_partition`/`__unguarded_linear_insert`/`__introsort_loop`).
@@ -226,7 +229,17 @@ void GameGemList::MergeChordGems() {
     mGems = merged;
 }
 
+#ifdef HX_NATIVE
+bool GameGemList::AddGameGem(const GameGem &rb3eIn, NoStrumState noStrum) {
+    // Native RB3E (utl/NativeRb3E.h): mod_gem_shuffle / mod_mirror_mode
+    // rewrite the gem's slot bits before it is added; identity otherwise.
+    GameGem rb3eGem(rb3eIn);
+    if (NativeRb3EGemSlots)
+        rb3eGem.mSlots = NativeRb3EGemSlots(rb3eIn.mSlots);
+    const GameGem &gem = rb3eGem;
+#else
 bool GameGemList::AddGameGem(const GameGem &gem, NoStrumState noStrum) {
+#endif
     // Retail folds this game-code guard to the empty no-arg RAII form (see
     // MemMgr.h). Native's ctor defaults to (true,false), so the no-arg spelling
     // is identical there — keeps both the X360 match and HX_NATIVE correct.
@@ -262,6 +275,10 @@ void GameGemList::Finalize() {
 bool GameGemList::WillBeNoStrum(const GameGem &gem) {
     // retail constructs this local static and never reads it (dev-only use)
     static Symbol chord_hopos("chord_hopos");
+#ifdef HX_NATIVE
+    if (NativeRb3EForceHopo && NativeRb3EForceHopo()) // native RB3E: mod_force_hopos
+        return true;
+#endif
     if (gem.IsRealGuitar() && gem.RightHandTap())
         return true;
     if (mGems.empty() || gem.mTick - mGems.back().mTick > mHopoThreshold)
