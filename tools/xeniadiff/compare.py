@@ -128,6 +128,21 @@ def main():
         b = nw[i] if i < len(nw) else ("-", "")
         flag = " " if a == b else "!"
         print(f"  {flag} {a[0]:<28} {a[1]:<9} | {b[0]:<28} {b[1]}")
+    # the in-order sequence of distinct band score values (each phrase/gem bumps it): a
+    # stronger check than the final value, and usable while one leg is still running
+    sx = [r["score"] for r in xb if r["score"]]
+    sn = [r["score"] for r in nb if r["score"]]
+    sx = [v for i, v in enumerate(sx) if not i or v != sx[i - 1]]
+    sn = [v for i, v in enumerate(sn) if not i or v != sn[i - 1]]
+    k = 0
+    while k < min(len(sx), len(sn)) and sx[k] == sn[k]:
+        k += 1
+    print(f"score steps: xenia {len(sx)}, native {len(sn)}, common prefix {k}")
+    if k < min(len(sx), len(sn)):
+        rc = 1
+        print(f"  first differing step {k}: xenia {sx[k]} native {sn[k]}")
+    print(f"  xenia : {sx}")
+    print(f"  native: {sn}")
     fx, fn = final(xb), final(nb)
     print(f"band score records: xenia {len(xb)}, native {len(nb)}")
     print(f"  final xenia : {fx}")
