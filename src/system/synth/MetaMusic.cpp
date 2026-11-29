@@ -102,7 +102,7 @@ void MetaMusicLoader::LoadFile() {
 
 #pragma push
 #pragma force_active on
-inline bool MetaMusic::Loaded() {
+CPP_INLINE bool MetaMusic::Loaded() {
     return !mPlayFromBuffer || (mBuf && !mFile);
 }
 #pragma pop

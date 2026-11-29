@@ -24,7 +24,7 @@ int TrackConfig::TrackNum() const { return mTrackNum; }
 
 #pragma push
 #pragma force_active on
-inline int TrackConfig::GetMaxSlots() const { return mMaxSlots; }
+CPP_INLINE int TrackConfig::GetMaxSlots() const { return mMaxSlots; }
 #pragma pop
 
 DECOMP_FORCEFUNC(TrackConfig, TrackConfig, GetMaxSlots())

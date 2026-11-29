@@ -132,11 +132,11 @@ bool UIEventMgr::HasActiveEvent() const {
 DECOMP_FORCEFUNC(UIEventMgr, UIEventMgr, HasActiveDialogEvent())
 DECOMP_FORCEFUNC(UIEventMgr, UIEventMgr, HasActiveTransitionEvent())
 
-inline bool UIEventMgr::HasActiveDialogEvent() const {
+CPP_INLINE bool UIEventMgr::HasActiveDialogEvent() const {
     return mDialogEventQueue.CurrentEvent();
 }
 
-inline bool UIEventMgr::HasActiveTransitionEvent() const {
+CPP_INLINE bool UIEventMgr::HasActiveTransitionEvent() const {
     return mTransitionEventQueue.CurrentEvent();
 }
 

@@ -1,4 +1,5 @@
 #include "GemRepTemplate.h"
+#include "decomp.h"
 
 #ifdef HX_NATIVE
 #include <cstdio>
@@ -128,11 +129,11 @@ RndMesh *GemRepTemplate::CreateTail() {
 
 #pragma push
 #pragma force_active on
-inline int GemRepTemplate::GetRequiredVertCount(int i) const {
+CPP_INLINE int GemRepTemplate::GetRequiredVertCount(int i) const {
     return mTailVerts.size() * (i + 1);
 }
 
-inline int GemRepTemplate::GetRequiredFaceCount(int i) const {
+CPP_INLINE int GemRepTemplate::GetRequiredFaceCount(int i) const {
     return (mTailVerts.size() - 1) * i * 2;
 }
 #pragma pop
