@@ -1239,6 +1239,12 @@ DWORD XContentCreateEx(DWORD, LPCSTR szRootName, const XCONTENT_DATA *pContentDa
             fclose(f);
         }
     }
+#if defined(RB3_NATIVE_APP) && defined(__APPLE__)
+    if (pdwLicenseMask && exists && pContentData->dwContentType == 2) {
+        extern uint32_t NativePackedLicenseMask(const std::string &);
+        *pdwLicenseMask = NativePackedLicenseMask(dir);
+    }
+#endif
     if (pdwDisposition) *pdwDisposition = exists ? 2 : 1;
     if (ShimSaveLog()) {
         printf("rb3-app: content mount root=%s pkg=%s disp=%u %s\n", szRootName, name.c_str(),

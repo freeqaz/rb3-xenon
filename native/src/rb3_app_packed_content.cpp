@@ -53,6 +53,44 @@ fpos_t Seek(void *cookie, fpos_t amount, int from) {
     return s.pos = base + amount;
 }
 int Close(void *cookie) { delete static_cast<Stream *>(cookie); return 0; }
+
+bool OpenSource(const std::string &dir, sqlite3_stmt *stmt, Stream &source) {
+    const char *path = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
+    if (!path || sqlite3_column_bytes(stmt, 2) != 20) return false;
+    source.fd = open((dir + "/" + path).c_str(), O_RDONLY | O_CLOEXEC);
+    struct stat st;
+    uint8_t hash[20];
+    return source.fd >= 0 && !fstat(source.fd, &st)
+        && st.st_size == sqlite3_column_int64(stmt, 1)
+        && pread(source.fd, hash, sizeof(hash), 0x381) == sizeof(hash)
+        && !memcmp(hash, sqlite3_column_blob(stmt, 2), sizeof(hash));
+}
+
+}
+
+// Read the package's own unrestricted STFS license records. User- and
+// console-bound records need identity information unavailable on this host.
+uint32_t NativePackedLicenseMask(const std::string &dir) {
+    sqlite3 *conn = nullptr;
+    int rc = sqlite3_open_v2((dir + "/.rb3-index").c_str(), &conn, SQLITE_OPEN_READONLY, nullptr);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(conn, sqlite3_close);
+    if (rc != SQLITE_OK) return 0;
+    sqlite3_stmt *stmt = nullptr;
+    rc = sqlite3_prepare_v2(conn, "SELECT path,bytes,hash FROM source", -1, &stmt, nullptr);
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(stmt, sqlite3_finalize);
+    Stream source;
+    if (rc != SQLITE_OK || sqlite3_step(stmt) != SQLITE_ROW || !OpenSource(dir, stmt, source))
+        return 0;
+
+    uint8_t records[16][16];
+    if (pread(source.fd, records, sizeof(records), 0x22c) != sizeof(records)) return 0;
+    uint32_t mask = 0;
+    for (const auto &r : records) {
+        if (!std::all_of(r, r + 8, [](uint8_t b) { return b == 0xff; }) ||
+            r[12] || r[13] || r[14] || r[15]) continue;
+        mask |= uint32_t(r[8]) << 24 | uint32_t(r[9]) << 16 | uint32_t(r[10]) << 8 | r[11];
+    }
+    return mask;
 }
 
 FILE *NativeOpenPackedContent(const char *logical) {
@@ -73,16 +111,9 @@ FILE *NativeOpenPackedContent(const char *logical) {
     std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(stmt, sqlite3_finalize);
     if (rc != SQLITE_OK || sqlite3_bind_text(stmt, 1, colon + 2, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
         sqlite3_step(stmt) != SQLITE_ROW) return nullptr;
-    const char *path = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-    const auto sourceSize = sqlite3_column_int64(stmt, 1);
     auto s = std::make_unique<Stream>();
-    if (!path || sqlite3_column_bytes(stmt, 2) != 20) return nullptr;
-    s->fd = open((dir + "/" + path).c_str(), O_RDONLY | O_CLOEXEC);
-    struct stat st;
-    uint8_t hash[20];
-    if (s->fd < 0 || fstat(s->fd, &st) || st.st_size != sourceSize ||
-        pread(s->fd, hash, sizeof(hash), 0x381) != sizeof(hash) ||
-        memcmp(hash, sqlite3_column_blob(stmt, 2), sizeof(hash))) return nullptr;
+    const auto sourceSize = sqlite3_column_int64(stmt, 1);
+    if (!OpenSource(dir, stmt, *s)) return nullptr;
     const auto *spans = static_cast<const uint8_t *>(sqlite3_column_blob(stmt, 4));
     int bytes = sqlite3_column_bytes(stmt, 4);
     if (bytes % 12) return nullptr;
