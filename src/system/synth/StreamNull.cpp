@@ -26,4 +26,11 @@ float StreamNull::GetTime() { return mTimer.Ms(); }
 
 void StreamNull::SetSpeed(float speed) { mTimer.SetSpeed(speed); }
 
-FaderGroup *StreamNull::ChannelFaders(int idx) { return mChannelFaders[idx]; }
+FaderGroup *StreamNull::ChannelFaders(int idx) {
+#ifdef HX_NATIVE
+    // Preview setup uses the authored channel count even for a missing file.
+    while (idx >= (int)mChannelFaders.size())
+        mChannelFaders.push_back(new FaderGroup(nullptr));
+#endif
+    return mChannelFaders[idx];
+}
