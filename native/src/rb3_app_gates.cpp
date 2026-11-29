@@ -929,6 +929,12 @@ struct Rb3AppNetCacheProbe : NetCacheMgrXbox {
     int Conn() { return (int)mConnection.GetState(); }
     int ConnRequest() const { return mConnection.GetConnectionRequest(); }
 };
+// TheNetCacheMgr's mLoadCount (+0x60), for the gates that load and unload a
+// MusicLibraryStore (A21, A28); -9999 when it is not a NetCacheMgrXbox.
+int Rb3AppNetCacheLoads() {
+    NetCacheMgrXbox *m = dynamic_cast<NetCacheMgrXbox *>(TheNetCacheMgr);
+    return m ? static_cast<Rb3AppNetCacheProbe *>(m)->LoadCount() : -9999;
+}
 } // namespace
 void rb3_app_check_net_cache_offline() { // ring: native-real
     NetCacheMgrXbox *mgr = dynamic_cast<NetCacheMgrXbox *>(TheNetCacheMgr);
@@ -1132,6 +1138,7 @@ void rb3_app_check_music_library_exit() { // ring: native-real
     }
     MusicLibrary *lib = TheMusicLibrary;
     MusicLibraryStore *prevStore = lib->unk19c;
+    int loads0 = Rb3AppNetCacheLoads();
     lib->OnLoad();
     MusicLibraryStore *store = lib->unk19c;
     bool previewMgr0 = store && store->mPreviewMgr;
@@ -1142,20 +1149,29 @@ void rb3_app_check_music_library_exit() { // ring: native-real
     bool entered1 = lib->unk40;
     bool previewMgr1 = store && store->mPreviewMgr;
     int mode1 = rb3_app_xdk_background_download_mode();
+    // The store's ctor Loads the net cache once (0x825BD4F0) and ClearPreview
+    // Unloads it once (0x825BC98C, mState = 3); the dtor does neither. Unload by
+    // hand only when ClearPreview did not run, or mLoadCount leaks -1 into later
+    // gates (A28's Load then left kNCMS_Nil standing and its ClearPreview FAILed
+    // "move straight from kNCMS_Nil to kNCMS_Unload").
+    bool cleared = store && store->mState == 3;
     delete store;
     lib->unk19c = prevStore;
-    TheNetCacheMgr->Unload();
+    if (!cleared)
+        TheNetCacheMgr->Unload();
     for (int i = 0; i < 10 && !TheNetCacheMgr->IsUnloaded(); i++)
         TheNetCacheMgr->Poll();
-    char what[512];
+    int loads1 = Rb3AppNetCacheLoads();
+    char what[640];
     snprintf(what, sizeof what,
              "music library exit: library %s; OnLoad -> store %d, preview mgr %d; OnExit "
              "returned, unk40 %d (want 0), preview mgr %d (want 0), download mode %d -> %d "
-             "(want 1 -> 2) (retail OnExit "
+             "(want 1 -> 2), net cache loads %d -> %d (want equal) (retail OnExit "
              "fn_82542A00 ends stb 0x50 at 0x82542CE0; no SetHomeMenuEnabled in TU5)",
              made ? "made here" : "from MetaPanel", store != nullptr, (int)previewMgr0,
-             (int)entered1, (int)previewMgr1, mode0, mode1);
-    if (store && previewMgr0 && !entered1 && !previewMgr1 && mode0 == 1 && mode1 == 2) {
+             (int)entered1, (int)previewMgr1, mode0, mode1, loads0, loads1);
+    if (store && previewMgr0 && !entered1 && !previewMgr1 && mode0 == 1 && mode1 == 2
+        && loads1 == loads0) {
         rb3_app_gate(what);
         return;
     }
@@ -1318,6 +1334,17 @@ void rb3_app_check_pre_clear_unregister() { // ring: native-real
 // lobby (LeaveInGameState, kInLocalGame arm). Fails (rc 7) when Net::Poll
 // does not poll the session (sabotage: drop the mSession->Poll() line in
 // rb3_app_net_poll_offline).
+// The game start here is the gate's, not a panel's, but NetSession::Poll sends
+// SyncStartGameMsg to every TheNetSession sink, and the boot's own idle
+// SyncGameStartPanel is one from construction (retail ctor 0x826A9180 ->
+// MsgSource::AddSink 0x82767BA0 on TheNetSession 0x82CBFAF8 at 0x826A9264). In
+// state 5 (never loaded) its handler's native MILO_ASSERT(mState ==
+// kStartingSession) printed a FAIL that is the gate's doing: retail's handler
+// (0x826A97A0, 60 B) evaluates IsLeaderLocal, discards it and stores mState = 5
+// with no test, so the panel ends in state 5 either way. The gate parks those
+// sinks (list splice: same nodes, refs and order) and puts them back after.
+// docs/decomp/BOOTASSERTS_RB3_APP_FAIL_LINES_2026-11-29.md.
+#include "game/SyncGameStartPanel.h"
 #include "meta_band/LockStepMgr.h"
 #include "meta_band/SessionMgr.h"
 #include "net/NetSession.h"
@@ -1363,6 +1390,22 @@ void rb3_app_check_offline_game_start() { // ring: native-real
     SessionSettings *settings = TheNetSession->GetSessionSettings();
     if (settings)
         settings->SetRanked(false);
+    std::list<MsgSource::Sink> parked;
+    std::vector<int> parkedAt, parkedState;
+    {
+        std::list<MsgSource::Sink> &sinks = TheNetSession->mSinks;
+        int idx = 0;
+        for (std::list<MsgSource::Sink>::iterator it = sinks.begin(); it != sinks.end(); idx++) {
+            std::list<MsgSource::Sink>::iterator next = it;
+            ++next;
+            if (SyncGameStartPanel *p = dynamic_cast<SyncGameStartPanel *>(it->obj)) {
+                parkedAt.push_back(idx);
+                parkedState.push_back(p->mState);
+                parked.splice(parked.end(), sinks, it);
+            }
+            it = next;
+        }
+    }
     A23GameStartSink *sink = new A23GameStartSink();
     TheNetSession->AddSink(sink);
     int startsAtPoll[3] = { -1, -1, -1 };
@@ -1395,7 +1438,23 @@ void rb3_app_check_offline_game_start() { // ring: native-real
     bool lobby1 = !TheNetSession->IsInGame() && !TheNetSession->IsStartingGame();
     TheNetSession->RemoveSink(sink);
     delete sink;
-    if (ok && lobby1) {
+    int parkedN = (int)parkedAt.size(), keptState = 0;
+    {
+        std::list<MsgSource::Sink> &sinks = TheNetSession->mSinks;
+        for (size_t i = 0; i < parkedAt.size(); i++) {
+            std::list<MsgSource::Sink>::iterator pos = sinks.begin();
+            for (int k = 0; k < parkedAt[i] && pos != sinks.end(); k++)
+                ++pos;
+            SyncGameStartPanel *p = dynamic_cast<SyncGameStartPanel *>(parked.front().obj);
+            keptState += p && p->mState == parkedState[i];
+            sinks.splice(pos, parked, parked.begin());
+        }
+    }
+    size_t used = strlen(what);
+    snprintf(what + used, sizeof what - used,
+             "; idle SyncGameStartPanel sinks parked %d, restored with state kept %d",
+             parkedN, keptState);
+    if (ok && lobby1 && keptState == parkedN) {
         rb3_app_gate(what);
         return;
     }
@@ -1881,6 +1940,7 @@ void rb3_app_check_music_library_on_exit() { // ring: native-real
     }
     MusicLibrary *lib = TheMusicLibrary;
     MusicLibraryStore *prevStore = lib->unk19c;
+    int loads0 = Rb3AppNetCacheLoads();
     lib->OnLoad();
     MusicLibraryStore *store = lib->unk19c;
     bool named0 = ObjectDir::Main()->Find<Hmx::Object>("store_preview_mgr", false) != nullptr;
@@ -1895,18 +1955,23 @@ void rb3_app_check_music_library_on_exit() { // ring: native-real
         store->mPreviewMgr = nullptr;
     }
     lib->unk40 = false;
+    bool cleared = store && store->mState == 3; // ClearPreview's Unload ran (see A21)
     delete store;
     lib->unk19c = prevStore;
-    TheNetCacheMgr->Unload();
+    if (!cleared)
+        TheNetCacheMgr->Unload();
     for (int i = 0; i < 10 && !TheNetCacheMgr->IsUnloaded(); i++)
         TheNetCacheMgr->Poll();
-    char what[384];
+    int loads1 = Rb3AppNetCacheLoads();
+    char what[512];
     snprintf(what, sizeof what,
              "music library on_exit: OnLoad -> store_preview_mgr named %d; Handle(on_exit) "
-             "%s; preview mgr %d, named %d (want 1, handled, 0 0) (retail Handle fn_82542D20 "
-             "-> OnExit fn_82542A00 -> ClearPreview fn_825BC908)",
-             (int)named0, handled ? "handled" : "UNHANDLED", (int)previewMgr1, (int)named1);
-    if (store && named0 && handled && !previewMgr1 && !named1) {
+             "%s; preview mgr %d, named %d, net cache loads %d -> %d (want 1, handled, 0 0, "
+             "equal) (retail Handle fn_82542D20 -> OnExit fn_82542A00 -> ClearPreview "
+             "fn_825BC908)",
+             (int)named0, handled ? "handled" : "UNHANDLED", (int)previewMgr1, (int)named1,
+             loads0, loads1);
+    if (store && named0 && handled && !previewMgr1 && !named1 && loads1 == loads0) {
         rb3_app_gate(what);
         return;
     }
