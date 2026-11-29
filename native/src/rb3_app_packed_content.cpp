@@ -16,6 +16,11 @@
 #include <vector>
 
 bool NativeContentPath(const char *, char *, size_t);
+#ifdef RB3_REMOTE_DLC
+// rb3_app_remote_dlc.cpp: a pack streamed from RB3_DLC_URL has a remote index.
+bool NativeRemoteLicenseMask(const std::string &dir, uint32_t *mask);
+FILE *NativeRemoteOpen(const std::string &dir, const char *name);
+#endif
 
 namespace {
 struct Run {
@@ -90,6 +95,10 @@ int CookieSeek(void *cookie, off64_t *offset, int from) {
 // Read the package's own unrestricted STFS license records. User- and
 // console-bound records need identity information unavailable on this host.
 uint32_t NativePackedLicenseMask(const std::string &dir) {
+#ifdef RB3_REMOTE_DLC
+    uint32_t remote = 0;
+    if (NativeRemoteLicenseMask(dir, &remote)) return remote;
+#endif
     sqlite3 *conn = nullptr;
     int rc = sqlite3_open_v2((dir + "/.rb3-index").c_str(), &conn, SQLITE_OPEN_READONLY, nullptr);
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(conn, sqlite3_close);
@@ -120,6 +129,9 @@ FILE *NativeOpenPackedContent(const char *logical) {
     if (!NativeContentPath(device.c_str(), mount, sizeof(mount)) || !realpath(mount, root))
         return nullptr;
     std::string dir(root);
+#ifdef RB3_REMOTE_DLC
+    if (FILE *remote = NativeRemoteOpen(dir, colon + 2)) return remote;
+#endif
     sqlite3 *conn = nullptr;
     int rc = sqlite3_open_v2((dir + "/.rb3-index").c_str(), &conn, SQLITE_OPEN_READONLY, nullptr);
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(conn, sqlite3_close);

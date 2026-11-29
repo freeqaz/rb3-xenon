@@ -702,6 +702,38 @@ static std::string ShimPackageBase(DWORD deviceId, DWORD contentType) {
     return ShimContentDir() + sub;
 }
 #ifdef RB3_NATIVE_APP
+#ifdef RB3_REMOTE_DLC
+// rb3_app_remote_dlc.cpp: with RB3_DLC_URL set, materialise the server's
+// packs in the store (once per process); unset, it returns at once.
+void NativeRemoteDlcSync(const std::string &store);
+// Its XCONTENT_DATA sidecar, in this host's layout (wchar_t display name).
+bool NativeWriteContentSidecar(const std::string &path, uint32_t contentType, const std::string &display,
+                               const std::string &name) {
+    XCONTENT_DATA meta = {};
+    meta.DeviceID = kShimHddDeviceId;
+    meta.dwContentType = contentType;
+    for (size_t i = 0; i < display.size() && i + 1 < XCONTENT_MAX_DISPLAYNAME_LENGTH; i++)
+        meta.szDisplayName[i] = (WCHAR)(unsigned char)display[i];
+    if (name.size() > XCONTENT_MAX_FILENAME_LENGTH) return false;
+    memcpy(meta.szFileName, name.data(), name.size());
+    std::string tmp = path + ".tmp";
+    FILE *f = fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    bool ok = fwrite(&meta, sizeof(meta), 1, f) == 1;
+    ok = fclose(f) == 0 && ok;
+    return ok && rename(tmp.c_str(), path.c_str()) == 0;
+}
+#endif
+#endif
+// Remote DLC (RB3_DLC_URL): materialise the server's packs before anything
+// reads the store. Called by the content-refresh gate before it counts the
+// store's packages and by both content enumerators; the sync runs once.
+extern "C" void rb3_app_xdk_remote_dlc_sync() {
+#if defined(RB3_NATIVE_APP) && defined(RB3_REMOTE_DLC)
+    NativeRemoteDlcSync(ShimContentDir());
+#endif
+}
+#ifdef RB3_NATIVE_APP
 // Checked when the game requests a refresh (e.g. entering Song Select).
 bool NativeDlcDirectoryChanged() {
     static timespec last = {};
@@ -1331,6 +1363,7 @@ DWORD XContentCreateEnumerator(DWORD, DWORD DeviceID, DWORD dwContentType, DWORD
                                DWORD *pcbBuffer, HANDLE *phEnum) {
     if (pcbBuffer) *pcbBuffer = cItem * (DWORD)sizeof(XCONTENT_DATA);
     if (DeviceID != 0 && DeviceID != kShimHddDeviceId) return ERROR_DEVICE_NOT_CONNECTED;
+    rb3_app_xdk_remote_dlc_sync();
     if (phEnum) {
         std::vector<XCONTENT_DATA> *items = new std::vector<XCONTENT_DATA>();
         std::string base = ShimPackageBase(kShimHddDeviceId, dwContentType);
@@ -1424,6 +1457,7 @@ extern "C" const char *rb3_app_xdk_package_dir() {
 // uses are extern "C" with int/void* parameters, so these are too.
 extern "C" long XContentCreateCrossTitleEnumerator(int dwUserIndex, void *DeviceID, int dwContentType,
                                                     int dwFlags, int cItem, int pcbBuffer, void *phEnum) {
+    rb3_app_xdk_remote_dlc_sync();
     // Shared packages are emitted by the public (0xff) enumeration only.
     if (dwUserIndex != 0xff && dwContentType == 2) {
         if (phEnum) {
