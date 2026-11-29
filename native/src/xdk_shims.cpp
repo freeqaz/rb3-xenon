@@ -749,8 +749,19 @@ static std::string ShimHostPath(LPCSTR path) {
     if (rest.empty() || rest[0] != '/') rest.insert(rest.begin(), '/');
     return dir + rest;
 }
-// Resolve only retail DLC roots for the engine's read-only file access.
+// rb3-app only (rb3_app_native_glue.cpp): RB3 Deluxe's GAME: device while
+// Deluxe is mounted; false otherwise and in every other target.
+extern bool Rb3NativeGamePath(const char *path, bool forWrite, char *out, size_t capacity)
+    __attribute__((weak));
+// Host path a WRITE to a device path goes to. Only GAME: (Deluxe) is writable;
+// content roots stay read-only, as before.
+bool NativeContentWritePath(const char *path, char *out, size_t capacity) {
+    return Rb3NativeGamePath && Rb3NativeGamePath(path, true, out, capacity);
+}
+// Resolve retail DLC roots (and, under Deluxe, GAME:) for the engine's
+// read-only file access.
 bool NativeContentPath(const char *path, char *out, size_t capacity) {
+    if (Rb3NativeGamePath && Rb3NativeGamePath(path, false, out, capacity)) return true;
     if (!path || strncmp(path, "cnt", 3) || strspn(path + 3, "0123456789abcdef") != 8
         || path[11] != ':' || strstr(path + 12, "..")) return false;
     std::string host = ShimHostPath(path);

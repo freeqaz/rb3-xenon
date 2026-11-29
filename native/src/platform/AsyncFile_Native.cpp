@@ -46,7 +46,12 @@ protected:
 #ifdef RB3_NATIVE_APP
         extern bool NativeContentPath(const char *, char *, size_t);
         char mounted[PATH_MAX];
+        extern bool NativeContentWritePath(const char *, char *, size_t);
         if ((mMode & FILE_OPEN_READ) && NativeContentPath(path, mounted, sizeof(mounted)))
+            path = mounted;
+        // A write to a writable device root (RB3 Deluxe's GAME:, xdk_shims.cpp).
+        else if (!(mMode & FILE_OPEN_READ)
+                 && NativeContentWritePath(path, mounted, sizeof(mounted)))
             path = mounted;
 #endif
         if (NativeFileIsDevicePath(path)) {
