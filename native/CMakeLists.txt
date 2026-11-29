@@ -35,8 +35,8 @@ set(REPO_ROOT ${CMAKE_SOURCE_DIR}/..)
 #                           unchecked.
 #   -fsanitize-recover=address  with ASAN_OPTIONS=halt_on_error=0 one run reports
 #                           every finding, not just the first.
-#   -g, and NO -O           the same -O0 the shipping native build uses (it sets
-#                           no build type). At -O1 the optimizer keeps short-lived
+#   -g, and NO -O           -O0 on purpose (the default build type below is skipped
+#                           for a sanitizer build). At -O1 the optimizer keeps short-lived
 #                           locals in registers, and ASan then cannot see a stack
 #                           use-after-scope like Tessellate's (W16-UO: a toy of
 #                           that bug reports at -O0 and is silent at -O1).
