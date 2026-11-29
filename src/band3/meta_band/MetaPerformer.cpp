@@ -46,6 +46,9 @@
 #include "utl/PoolAlloc.h"
 #include "utl/Symbol.h"
 #include "utl/Symbols.h"
+#ifdef HX_NATIVE
+#include "utl/NativeRb3E.h"
+#endif
 
 MetaPerformer *MetaPerformer::sMetaPerformer;
 // native: each retail TU defines its own sNullMicClientID (all equal to
@@ -1140,6 +1143,10 @@ void MetaPerformer::SelectRandomVenue() {
 }
 
 void MetaPerformer::SetVenue(Symbol s) {
+#ifdef HX_NATIVE
+    if (NativeRb3EVenue) // native RB3E: mod_black_background, rb3.ini ForcedVenue
+        s = NativeRb3EVenue(s);
+#endif
     bool changed = false;
     if (mVenue != s)
         changed = true;

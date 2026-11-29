@@ -163,6 +163,9 @@ public:
     bool CheckRollMarker(int, int, bool);
     bool CheckTrillMarker(int, bool);
     int PitchToSlot(int, int &, int) const;
+#ifdef HX_NATIVE
+    int PitchToSlotRetail(int, int &, int) const; // native RB3E seam (SongParser.cpp)
+#endif
     bool OnTrackName(int, const char *);
     bool ShouldReadTrack(Symbol);
     bool IsPartTrackName(const char *, const char **) const;

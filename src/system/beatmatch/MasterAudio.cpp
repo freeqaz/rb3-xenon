@@ -15,6 +15,9 @@
 #include "utl/TimeConversion.h"
 #include "beatmatch/PlayerTrackConfig.h"
 #include "beatmatch/BeatMaster.h"
+#ifdef HX_NATIVE
+#include "utl/NativeRb3E.h"
+#endif
 
 namespace {
     int kMaxSlots = 8;
@@ -665,6 +668,12 @@ void MasterAudio::MuteTrack(int i) {
 }
 
 void MasterAudio::MuteTrack(AudioTrackNum num, int i, DontPlayReason r, float f) {
+#ifdef HX_NATIVE
+    // native RB3E: rb3.ini DisableMissMuting / mod_no_miss_mute. Every gameplay
+    // mute funnels through here and no unmute does (RB3E MA_MuteTrackHook).
+    if (NativeRb3ENoMissMute && NativeRb3ENoMissMute())
+        return;
+#endif
     if (!mTrackData[num]->NonMutable() && !mTrackData[num]->AutoOn()) {
         float f1 = mUnplayedVolume;
         if (mTrackData[num]->NonNullUser()) {

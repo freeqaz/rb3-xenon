@@ -3,6 +3,9 @@
 #include "utl/Symbol.h"
 
 #include "decomp.h"
+#ifdef HX_NATIVE
+#include "utl/NativeRb3E.h"
+#endif
 
 
 // RB3_TRACKCONFIG_SCATTER_MIN: retail scattered only TrackConfig::Type,
@@ -60,6 +63,10 @@ const char *TrackConfig::GetSlotColor(int slot) const {
     DataArray *syscfg = SystemConfig("track_graphics", "slot_colors", s);
     if (IsDrumTrack() && UseLeftyGems() && slot != 0)
         slot = mMaxSlots - slot;
+#ifdef HX_NATIVE
+    if (NativeRb3ESlotColor) // native RB3E: mod_color_shuffle
+        return NativeRb3ESlotColor(syscfg->Str(slot + 1));
+#endif
     return syscfg->Str(slot + 1);
 }
 

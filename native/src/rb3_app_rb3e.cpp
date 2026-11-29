@@ -32,6 +32,10 @@
 #include "rb3_app_rb3e.h"
 #include "meta_band/BandSongMgr.h"
 #include "meta_band/BandSongMetadata.h"
+#include "meta_band/ModifierMgr.h"
+#include "beatmatch/TrackType.h"
+#include "math/Rand.h"
+#include "utl/NativeRb3E.h"
 #include "obj/Data.h"
 #include "obj/DataFunc.h"
 #include "os/System.h"
@@ -412,4 +416,176 @@ extern "C" void __real__Z13DataInitFuncsv();
 extern "C" void __wrap__Z13DataInitFuncsv() {
     __real__Z13DataInitFuncsv();
     if (Rb3ENativeEnabled()) AddDTAFunctions();
+}
+
+// ---- Extra modifiers (RB3Enhanced/source/rb3enhanced.c ModifierManagerConstructorHook) ----
+// RB3E push_backs its modifiers onto `$syscfg modifiers modifiers` right
+// before the ModifierMgr constructor reads that list, so they appear in the
+// modifier screen and `{modifier_mgr is_modifier_active ...}` knows them.
+// rb3_app_gates.cpp's ModifierMgr::Init wrapper (MetaPanel::Init calls it)
+// calls Rb3ENativeBeforeModifierMgrInit first, which does the same.
+// No save_value / use_save_value, as RB3E (its comment: they would make
+// vanilla profiles unloadable). mod_no_miss_mute is RB3E's Xbox-only one.
+namespace {
+const char *const kRb3EModifiers[] = {"mod_black_background", "mod_force_hopos", "mod_mirror_mode",
+                                      "mod_color_shuffle",    "mod_gem_shuffle", "mod_double_bass",
+                                      "mod_no_miss_mute"};
+
+void AddRb3EModifiers() {
+    DataArray *mods = SystemConfig("modifiers", "modifiers");
+    if (!mods) return;
+    int added = 0;
+    for (const char *name : kRb3EModifiers) {
+        Symbol sym(name);
+        bool present = false;
+        for (int i = 1; i < mods->Size() && !present; i++) {
+            DataArray *m = mods->Node(i).Type() == kDataArray ? mods->Array(i) : nullptr;
+            present = m && m->Size() > 0 && m->Node(0).Type() == kDataSymbol && m->Sym(0) == sym;
+        }
+        if (present) continue;
+        DataArray *entry = new DataArray(1);
+        entry->Node(0) = sym;
+        mods->Insert(mods->Size(), DataNode(entry, kDataArray));
+        entry->Release();
+        added++;
+    }
+    Rb3EMsg("Adding custom modifiers... (%d added)", added);
+}
+
+bool ModActive(const char *name) {
+    if (!Rb3ENativeEnabled() || !TheModifierMgr) return false;
+    Modifier *m = TheModifierMgr->GetModifier(Symbol(name), false);
+    return m && TheModifierMgr->IsModifierActive(m);
+}
+} // namespace
+
+void Rb3ENativeBeforeModifierMgrInit() {
+    if (Rb3ENativeEnabled()) AddRb3EModifiers();
+}
+
+// Test seam: RB3_APP_RB3E_MODS=mod_a,mod_b turns those modifiers on right
+// after ModifierMgr::Init, as the modifier screen's toggle_modifier_enabled
+// would (layer on only), so a headless walk can play with a modifier set.
+void Rb3ENativeAfterModifierMgrInit() {
+    const char *env = getenv("RB3_APP_RB3E_MODS");
+    if (!env || !*env || !Rb3ENativeEnabled() || !TheModifierMgr) return;
+    std::string list(env);
+    size_t pos = 0;
+    while (pos <= list.size()) {
+        size_t comma = list.find(',', pos);
+        std::string name = Trim(list.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos));
+        if (!name.empty()) {
+            Modifier *m = TheModifierMgr->GetModifier(Symbol(name.c_str()), false);
+            if (m && !m->mDefaultEnabled) TheModifierMgr->ToggleModifierEnabled(Symbol(name.c_str()));
+            Rb3EMsg("RB3_APP_RB3E_MODS: %s %s", name.c_str(), m ? "enabled" : "is not a modifier");
+        }
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+}
+
+// ---- Gem / audio / venue seams (src/system/utl/NativeRb3E.h) ---------------
+
+// RB3E GemHooks.c WillBeNoStrumHook.
+bool NativeRb3EForceHopo() { return ModActive("mod_force_hopos"); }
+
+// RB3E GemHooks.c AddGameGemHook. Bits 0..4 of GameGem::mSlots are RB3E's
+// green/red/yellow/blue/orange bitfield (its GameGem byte 0xF, MSB-first).
+// Shuffle (Fisher-Yates with RandomInt(0, 0x7FFFFFFF) % (i+1), as RB3E's
+// shuffleColors), then mirror (green<->orange, red<->blue).
+unsigned int NativeRb3EGemSlots(unsigned int slots) {
+    bool shuffle = ModActive("mod_gem_shuffle");
+    bool mirror = ModActive("mod_mirror_mode");
+    if (!shuffle && !mirror) return slots;
+    unsigned int lane[5];
+    for (int i = 0; i < 5; i++) lane[i] = (slots >> i) & 1;
+    const unsigned int orig[5] = {lane[0], lane[1], lane[2], lane[3], lane[4]};
+    if (shuffle) {
+        for (int i = 4; i > 0; i--) {
+            int j = RandomInt(0, 0x7FFFFFFF) % (i + 1);
+            unsigned int t = lane[i];
+            lane[i] = lane[j];
+            lane[j] = t;
+        }
+    }
+    if (mirror) {
+        // RB3E mirrors from the ORIGINAL colors (origGreen etc. are read
+        // before the shuffle), so with both on, mirror wins for 4 of 5 lanes.
+        lane[0] = orig[4];
+        lane[1] = orig[3];
+        lane[3] = orig[1];
+        lane[4] = orig[0];
+    }
+    unsigned int out = slots & ~0x1Fu;
+    for (int i = 0; i < 5; i++) out |= lane[i] << i;
+    static int sLogged = 0; // the first few rewrites, so a run shows the modifier acted
+    if (sLogged < 6 && out != slots) {
+        sLogged++;
+        Rb3EMsg("gem slots 0x%02x -> 0x%02x (%s%s)", slots & 0x1F, out & 0x1F, shuffle ? "shuffle " : "",
+                mirror ? "mirror" : "");
+    }
+    return out;
+}
+
+// RB3E GemHooks.c GetWidgetByNameHook: a gem widget name is replaced by a
+// random one of its own family (5 guitar, 5 guitar-HOPO, 4 drum, 4 cymbal).
+Symbol NativeRb3EGemWidget(Symbol name) {
+    if (!ModActive("mod_color_shuffle")) return name;
+    static const char *const kGuitar[] = {"gem_green.wid", "gem_red.wid", "gem_yellow.wid", "gem_blue.wid",
+                                          "gem_orange.wid"};
+    static const char *const kHopo[] = {"gem_green_hopo.wid", "gem_red_hopo.wid", "gem_yellow_hopo.wid",
+                                        "gem_blue_hopo.wid", "gem_orange_hopo.wid"};
+    static const char *const kDrum[] = {"drum_red.wid", "drum_yellow.wid", "drum_blue.wid", "drum_green.wid"};
+    static const char *const kCymbal[] = {"cymbal_gem_red.wid", "cymbal_gem_yellow.wid", "cymbal_gem_blue.wid",
+                                          "cymbal_gem_green.wid"};
+    struct Family {
+        const char *const *names;
+        int n;
+    };
+    const Family families[] = {{kGuitar, 5}, {kHopo, 5}, {kDrum, 4}, {kCymbal, 4}};
+    const char *s = name.Str();
+    for (const Family &f : families) {
+        for (int i = 0; i < f.n; i++) {
+            if (!strcmp(s, f.names[i])) return Symbol(f.names[RandomInt(0, f.n)]);
+        }
+    }
+    return name;
+}
+
+// RB3E GemHooks.c GetSlotColorHook: one of the five guitar colors becomes a
+// random one of the five (other slot colors, e.g. pro keys, are kept).
+const char *NativeRb3ESlotColor(const char *color) {
+    if (!color || !ModActive("mod_color_shuffle")) return color;
+    static const char *const kColors[] = {"green", "red", "yellow", "blue", "orange"};
+    for (const char *c : kColors) {
+        if (!strcmp(color, c)) return kColors[RandomInt(0, 5)];
+    }
+    return color;
+}
+
+// RB3E SongParserHooks.c SongParserPitchToSlotHook: with mod_double_bass, on
+// a drum track, MIDI pitch 95 (the 2x-bass note) that the retail mapping put
+// at difficulty 4 becomes expert (3), slot 0 (the kick).
+bool NativeRb3EPitchToSlot(int trackType, int pitch, int &diff, int &slot) {
+    if (trackType != kTrackDrum || pitch != 95 || diff != 4) return false;
+    if (!ModActive("mod_double_bass")) return false;
+    diff = 3;
+    slot = 0;
+    return true;
+}
+
+// RB3E GemHooks.c MA_MuteTrackHook (Xbox): rb3.ini DisableMissMuting or the
+// mod_no_miss_mute modifier.
+bool NativeRb3ENoMissMute() {
+    if (!Rb3ENativeEnabled()) return false;
+    return gConfig.disableMissMuting || ModActive("mod_no_miss_mute");
+}
+
+// RB3E rb3enhanced.c SetVenueHook: mod_black_background -> "none", then a
+// non-empty rb3.ini ForcedVenue (or {rb3e_set_venue}) wins.
+Symbol NativeRb3EVenue(Symbol venue) {
+    if (!Rb3ENativeEnabled()) return venue;
+    if (ModActive("mod_black_background")) venue = Symbol("none");
+    if (!gConfig.forcedVenue.empty()) venue = Symbol(gConfig.forcedVenue.c_str());
+    return venue;
 }
