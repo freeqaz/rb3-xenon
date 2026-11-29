@@ -844,6 +844,10 @@ int BandSongMgr::GetPosInRecentList(int songID) {
 // when IsUGC() is set (`bne` at 0x82575F9C). RB3 Deluxe nops that branch, which
 // makes IsDemo always false in its image.
 bool BandSongMgr::IsDemo(int songID) const {
+#ifdef HX_NATIVE
+    // Community packages can contain full songs without Xbox license metadata.
+    return false;
+#else
     BandSongMetadata *data = (BandSongMetadata *)Data(songID);
     if (!data->IsUGC())
         return false;
@@ -851,6 +855,7 @@ bool BandSongMgr::IsDemo(int songID) const {
         return false;
     Symbol shortname(ContentName(songID));
     return std::find(unk11c.begin(), unk11c.end(), shortname) == unk11c.end();
+#endif
 }
 
 bool BandSongMgr::IsRestricted(int songID) const {
