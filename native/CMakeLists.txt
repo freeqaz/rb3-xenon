@@ -2947,6 +2947,14 @@ if(RB3X_BUILD_ENGINE)
     if(APPLE)
         target_sources(rb3-app PRIVATE src/rb3_app_packed_content.cpp)
         target_link_libraries(rb3-app PRIVATE sqlite3)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Packed DLC (an STFS container plus tools/rb3_dlc_import.py's index),
+        # read through fopencookie; File_Native/AsyncFile_Native gate on __linux__.
+        find_package(SQLite3 REQUIRED)
+        target_sources(rb3-app PRIVATE src/rb3_app_packed_content.cpp)
+        target_link_libraries(rb3-app PRIVATE SQLite::SQLite3)
+    endif()
+    if(APPLE)
         # ld64 has no --wrap. Redirect rb3-app's undefined references
         # after compilation, including the libc++ spelling of steady_clock.
         list(TRANSFORM _rb3_app_wrap_syms REPLACE

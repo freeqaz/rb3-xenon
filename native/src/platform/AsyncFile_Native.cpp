@@ -56,7 +56,7 @@ protected:
             return;
         }
         mFp = fopen(path, fmode);
-#if defined(RB3_NATIVE_APP) && defined(__APPLE__)
+#if defined(RB3_NATIVE_APP) && (defined(__APPLE__) || defined(__linux__))
         if (!mFp && (mMode & FILE_OPEN_READ) && path != mFilename.c_str()) {
             extern FILE *NativeOpenPackedContent(const char *);
             mFp = NativeOpenPackedContent(mFilename.c_str());

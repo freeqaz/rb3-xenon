@@ -44,7 +44,7 @@
 #include "ui/UI.h"
 #include "platform/JoypadNativeSource.h"
 #include "platform/JoypadScriptHook.h"
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 #include "CrkdGuitar.h"
 #endif
 #include "xdk/xapilibi/xinput.h"
@@ -65,13 +65,13 @@ void RB3AppChartPlayAfterPoll(int poll);
 const unsigned char *RB3AppChartPlayRaw(int pad); // lane chartplay2: keys / pro guitar report
 bool RB3AppChartPlayAxes(int pad, short *rx, short *ry); // lane codawalk: whammy / tilt
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 extern GLFWwindow *gNativeWindow;
 #endif
 
 namespace {
 JoypadNativePadState gPad[kNumJoypads];
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 BYTE PadSubType();
 milo::CrkdGuitars<kNumJoypads> gCrkdGuitars;
 bool gCrkdActive[kNumJoypads];
@@ -121,12 +121,15 @@ void ReadCrkdGuitar(int pad, const milo::CrkdGuitarState &guitar, bool assign, i
     state.sticks[0][1] = -guitar.whammy;
     // TU5's Xbox guitar uses traditional_whammy_val = -(RX + 1) / 2.
     state.sticks[1][0] = 2.0f * guitar.whammy - 1.0f;
+    // The Xbox guitar reads tilt from RY in gameplay. Select is a separate
+    // button so tilting never emits the menu's lefty-toggle action.
+    state.sticks[1][1] = b & Guitar::Tilt ? -1.0f : 0.0f;
     state.buttons = (b & Guitar::Green ? 1u << kPad_Xbox_A : 0) |
                     (b & Guitar::Red ? 1u << kPad_Xbox_B : 0) |
                     (b & Guitar::Yellow ? 1u << kPad_Xbox_Y : 0) |
                     (b & Guitar::Blue ? 1u << kPad_Xbox_X : 0) |
                     (b & Guitar::Orange ? 1u << kPad_Xbox_LB : 0) |
-                    (b & Guitar::Overdrive ? 1u << kPad_Select : 0) |
+                    (b & Guitar::Select ? 1u << kPad_Select : 0) |
                     (b & Guitar::Start ? 1u << kPad_Start : 0) |
                     (b & Guitar::Up ? 1u << kPad_DUp : 0) |
                     (b & Guitar::Down ? 1u << kPad_DDown : 0) |
@@ -371,12 +374,12 @@ void JoypadReset() { JoypadResetXboxPC(4); }
 
 void JoypadPoll() {
     int poll = JoypadNativeSourceAdvance(); // loads MILO_INPUT_SCRIPT at poll 0
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
     if (gNativeWindow) gCrkdGuitars.Poll();
 #endif
     for (int pad = 0; pad < kNumJoypads; pad++) {
         JoypadNativeSourceRead(pad, &gPad[pad]);
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
         ReadCrkdGuitar(pad, gCrkdGuitars[pad], gNativeWindow && !gExtra[pad].on, poll);
         if (pad == 0 && gNativeWindow && !gCrkdActive[0]) ReadKeyboardGuitar(gPad[0]);
 #endif
@@ -577,7 +580,7 @@ DWORD XInputGetCapabilities(DWORD pad, DWORD, XINPUT_CAPABILITIES *caps) {
     ExtraPadsInit();
     if (pad >= kNumJoypads) return 1167; // ERROR_DEVICE_NOT_CONNECTED
     const bool extra = gExtra[pad].on;
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
     const bool guitar = gCrkdActive[pad];
 #else
     const bool guitar = false;

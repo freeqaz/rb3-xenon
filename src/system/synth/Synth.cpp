@@ -249,6 +249,11 @@ Stream *Synth::NewStream(const char *filename, float f1, float f2, bool) {
     File *file;
     Symbol ext;
     NewStreamFile(filename, file, ext);
+    // A missing file has no decoder. Use the silent stream while DLC is offline.
+    if (ext == "fake") {
+        delete file;
+        return new StreamNull(f1);
+    }
     return new StandardStream(file, f1, f2, ext, true, true);
 #else
     return new StreamNull(f1);
@@ -264,6 +269,8 @@ Stream *Synth::NewBufStream(
     // 0, which StandardStream::Init replaces with synth stream_buf_size. This
     // used to pass (0, f1), so a start point became the buffer length in
     // seconds and the stream started at 0 (W16-TR, metamusic-start-point).
+    if (ext == "fake")
+        return new StreamNull(f1);
     File *file = new BufFile(buf, size);
     return new StandardStream(file, f1, 0.0f, ext, floatSamples, pollingEnabled);
 #else
