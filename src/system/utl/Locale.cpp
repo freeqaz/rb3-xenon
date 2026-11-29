@@ -36,10 +36,30 @@ static int LocaleChunkSortFunc(const void *a, const void *b) {
         (const LocaleChunkSort::OrderedLocaleChunk *)b;
     Symbol symA = chunkA->node1.LiteralSym(0);
     Symbol symB = chunkB->node1.LiteralSym(0);
+#ifdef HX_NATIVE
+    // Symbol has operator< (a full pointer compare) but no operator>, so
+    // `symA > symB` compiled to the deprecated operator int() -- the LOW 32
+    // BITS of the pointer, signed. The two halves of this comparator then
+    // disagreed whenever the interned strings did not all sit in one 4 GB
+    // window with a consistent signed low word, qsort produced a table that
+    // is not sorted by pointer, and FindDataIndex's binary search (which
+    // compares full pointers) missed tokens that were loaded. Measured (rbdx
+    // lane): over TU5, 13,208 symbols in 0x7fd29f1a0474..0x7fd29f22ef26 and 0
+    // out-of-order neighbours; over RB3 Deluxe, 18,343 symbols spanning
+    // 0x562128561b30..0x7f14f39df3f0 (brk heap and mmap), 87 out-of-order
+    // neighbours and 1,068 "needs localization" in the first 200 frames.
+    // Compare full pointers in both directions, which is what the PPC
+    // build's (int) compare is on a 32-bit target.
+    if (symA.Str() < symB.Str())
+        return -1;
+    if (symA.Str() > symB.Str())
+        return 1;
+#else
     if (symA < symB)
         return -1;
     if (symA > symB)
         return 1;
+#endif
     return chunkA->node2.Int(0) - chunkB->node2.Int(0);
 }
 
