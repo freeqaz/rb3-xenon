@@ -1,4 +1,5 @@
-// Read a file directly from a user-supplied STFS container on macOS.
+// Read a file directly from a user-supplied STFS container (macOS and Linux).
+// tools/rb3_dlc_import.py writes the install index for a package.
 // The install index describes contiguous runs of data between STFS hash tables.
 #include <sqlite3.h>
 #include <algorithm>
@@ -45,7 +46,12 @@ int Read(void *cookie, char *dest, int count) {
     }
     return done;
 }
-fpos_t Seek(void *cookie, fpos_t amount, int from) {
+#ifdef __APPLE__
+typedef fpos_t SeekPos; // funopen's seek type, an integer offset on Darwin
+#else
+typedef int64_t SeekPos; // glibc's fpos_t is a struct
+#endif
+SeekPos Seek(void *cookie, SeekPos amount, int from) {
     auto &s = *static_cast<Stream *>(cookie);
     int64_t base = from == SEEK_SET ? 0 : from == SEEK_CUR ? s.pos : s.size;
     if ((from != SEEK_SET && from != SEEK_CUR && from != SEEK_END) ||
@@ -66,6 +72,19 @@ bool OpenSource(const std::string &dir, sqlite3_stmt *stmt, Stream &source) {
         && !memcmp(hash, sqlite3_column_blob(stmt, 2), sizeof(hash));
 }
 
+#ifndef __APPLE__
+// glibc has no funopen; fopencookie takes the same three callbacks with
+// size_t counts and an in/out seek offset.
+ssize_t CookieRead(void *cookie, char *dest, size_t count) {
+    return Read(cookie, dest, (int)std::min<size_t>(count, INT_MAX));
+}
+int CookieSeek(void *cookie, off64_t *offset, int from) {
+    SeekPos pos = Seek(cookie, *offset, from);
+    if (pos < 0) return -1;
+    *offset = pos;
+    return 0;
+}
+#endif
 }
 
 // Read the package's own unrestricted STFS license records. User- and
@@ -128,7 +147,12 @@ FILE *NativeOpenPackedContent(const char *logical) {
         s->runs.push_back({s->size, (int64_t)physical});
     }
     if (s->size != sqlite3_column_int64(stmt, 3)) return nullptr;
+#ifdef __APPLE__
     FILE *fp = funopen(s.get(), Read, nullptr, Seek, Close);
+#else
+    cookie_io_functions_t io = {CookieRead, nullptr, CookieSeek, Close};
+    FILE *fp = fopencookie(s.get(), "rb", io);
+#endif
     if (fp) s.release();
     return fp;
 }

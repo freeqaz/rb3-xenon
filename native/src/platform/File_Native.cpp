@@ -186,7 +186,7 @@ int FileGetStat(const char *iFilename, FileStat *iBuffer) {
     }
     struct stat st;
     if (stat(fullName, &st) != 0) {
-#if defined(RB3_NATIVE_APP) && defined(__APPLE__)
+#if defined(RB3_NATIVE_APP) && (defined(__APPLE__) || defined(__linux__))
         extern FILE *NativeOpenPackedContent(const char *);
         FILE *file = NativeOpenPackedContent(iFilename);
         if (!file) return -1;
