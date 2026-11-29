@@ -6,7 +6,8 @@
 # Deliberately NOT passed: rb3dx_skip_calibration, rb3dx_autoconfirm_parts (the walk drives menus).
 set -uo pipefail
 R=${RB3_XENON:-/home/free/code/milohax/rb3-xenon}; O=${XD_OUT:-/home/free/tmp/xeniadiff}
-XENIA=${XENIA:-$O/xwt/build/bin/Linux/Checked/xenia-headless}
+# Needs a Xenia fork build at or after main 7e8435127 (--rb3_autoplay, --rb3_score_probe).
+XENIA=${XENIA:-/home/free/code/milohax/xenia/build/bin/Linux/Checked/xenia-headless}
 TAG=$1; WALK=$(readlink -f "$2"); TMO=$3; shift 3
 RD=$O/runs/x_$TAG; rm -rf "$RD"; mkdir -p "$RD/frames" "$RD/storage/content/45410914/00000001"
 for d in globaloptions band3 songcache; do

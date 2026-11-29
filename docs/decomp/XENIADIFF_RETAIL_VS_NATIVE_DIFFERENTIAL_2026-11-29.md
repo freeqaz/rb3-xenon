@@ -187,7 +187,8 @@ that refuses a song pair whose retail song-select frame does not show the intend
 W=~/tmp/wt-xeniadiff/tools/xeniadiff
 $W/setup.sh
 cp ~/tmp/wt-xeniadiff/native/build/rb3-app ~/tmp/xeniadiff/bin-app
-# Xenia binary: make -C ~/tmp/xeniadiff/xwt/build xenia-headless config=checked_linux -j16
+# Xenia binary: Xenia fork main >= 7e8435127: make -C ~/code/milohax/xenia/build xenia-headless config=checked_linux -j16
+#   (the lane built it in worktree ~/tmp/xeniadiff/xwt, removed after landing)
 #   (Xenia worktree made incrementally per a63 HANDOFF §1: symlinked submodules, reflinked build, backdated mtimes)
 XD_AUTOPLAY=1 $W/run_xenia.sh song $W/walk_song_cg.txt 900     # sandbox off (Vulkan / GPU lock)
 XD_AUTOPLAY=1 $W/run_native.sh song $W/walk_song_cg.txt 600
