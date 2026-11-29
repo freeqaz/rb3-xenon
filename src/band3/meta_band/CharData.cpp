@@ -1,4 +1,5 @@
 #include "meta_band/CharData.h"
+#include "decomp.h"
 #include "bandobj/BandCharDesc.h"
 #include "meta_band/PrefabMgr.h"
 #include "obj/Object.h"
@@ -65,7 +66,7 @@ bool PrefabChar::IsCustomizable() const { return false; }
 
 #pragma push
 #pragma force_active on
-inline Symbol PrefabChar::GetPrefabName() const { return mBandCharDesc->Name(); }
+CPP_INLINE Symbol PrefabChar::GetPrefabName() const { return mBandCharDesc->Name(); }
 #pragma pop
 
 void PrefabChar::LoadPortrait() {

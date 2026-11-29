@@ -1,4 +1,5 @@
 #include "Lyric.h"
+#include "decomp.h"
 #include "math/Color.h"
 #include "rndobj/Group.h"
 
@@ -210,7 +211,7 @@ int Lyric::StartTick() const { return mVocalNotes[0]->GetTick(); }
 
 #pragma push
 #pragma force_active on
-inline float Lyric::Width() const { return mXWidth; }
+CPP_INLINE float Lyric::Width() const { return mXWidth; }
 #pragma pop
 
 float Lyric::EndPos() const { return Width() + mBeginPos.x; }

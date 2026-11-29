@@ -11,6 +11,22 @@
 #define END_FORCE_LOCAL_INLINE
 #endif
 
+// CPP_INLINE: a member DEFINED `inline` in its .cpp (the retail compilers' codegen
+// for that TU depends on it: MWCC's `#pragma force_active on` + inline keeps an
+// out-of-line weak copy; MSVC inlines it locally) while its header declares it
+// non-inline and other TUs call it. C++ requires an inline function to be defined
+// in every TU that uses it, so for any other compiler this is ill-formed: clang
+// at -O0 happened to emit the out-of-line copy (the defining TU's own call was
+// not inlined), but at -O2 every local use inlines, no copy is emitted and
+// rb3-app's link fails with the callers' references undefined (13 symbols,
+// 2026-11-29). Native gets an ordinary external definition; every other build
+// keeps the retail `inline`, so the match build's tokens are unchanged.
+#ifdef HX_NATIVE
+#define CPP_INLINE
+#else
+#define CPP_INLINE inline
+#endif
+
 #ifdef VERSION_SZBE69_B8
 #define UNPOOL_DATA _Pragma("push") _Pragma("pool_data off")
 #define END_UNPOOL_DATA _Pragma("pop")

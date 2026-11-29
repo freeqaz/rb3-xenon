@@ -279,7 +279,7 @@ bool AccomplishmentProgress::IsAccomplished(Symbol s) const {
 
 DECOMP_FORCEFUNC(AccomplishmentProgress, AccomplishmentProgress, HasNewAwards())
 
-inline bool AccomplishmentProgress::HasNewAwards() const { return !mNewAwards.empty(); }
+CPP_INLINE bool AccomplishmentProgress::HasNewAwards() const { return !mNewAwards.empty(); }
 
 Symbol AccomplishmentProgress::GetFirstNewAward() const {
     MILO_ASSERT(HasNewAwards(), 0x158);
