@@ -1,0 +1,66 @@
+# Shared by both legs: rb3-app MILO_INPUT_SCRIPT and Xenia --scripted_input_file.
+# wait_screen <name> waits on UIManager.mCurrentScreen (both read the guest/native BandUI);
+# +N <button> presses N ticks after the last satisfied wait. A tick is one frame in rb3-app
+# and 50 ms in Xenia's nop driver (harness difference; every offset is screen-relative).
+# Profile: both legs start from ~/tmp/memcard/content_a (first-boot store: calibration runs).
+# Press list = rb3-app a54/walk_cg.txt (native-proven to reach China Grove, SOLO vocals, EASY).
+wait_screen splash_screen
++30 start
+wait_screen first_time_calibration
++30 a
+wait_screen cal_welcome_screen
++30 right
++45 a
+wait_screen cal_manual_audio_screen
++30 right
++45 a
+wait_screen cal_manual_video_screen
++30 a
+wait_screen cal_manual_complete_screen
++30 a
+wait_screen hint_goalcomplete_screen
++30 a
+wait_screen hint_rb3_welcome_screen
++30 down
++45 a
+wait_screen main_hub_screen
++60 a
++90 a
++120 a
++150 a
+wait_screen song_select_screen
++52 down
++64 down
++76 down
++88 down
++100 down
++112 down
++124 down
++136 down
++148 down
++160 down
++172 down
++184 down
++196 down
++208 down
++220 down
++232 down
++260 a
+wait_screen part_difficulty_screen
++120 a
++210 a
++300 a
++390 a
+# song: wait_screen times out after 1800 ticks and advances, so the wait is chained
+wait_screen coop_endgame_screen
+wait_screen coop_endgame_screen
+wait_screen coop_endgame_screen
+wait_screen coop_endgame_screen
+wait_screen coop_endgame_screen
+wait_screen coop_endgame_screen
+wait_screen coop_endgame_screen
+wait_screen coop_endgame_screen
++120 a
++240 a
++360 a
++480 a
