@@ -93,10 +93,15 @@ const DataEvent &DataEventList::Event(int idx) const {
     if (mElement >= 0) {
         const DataEventList::CompEv &ev = mComps[idx];
         DataEvent &temp = const_cast<DataEventList *>(this)->mTemplate;
-        int &val = *mValue;
         temp.start = ev.start;
         temp.end = ev.end;
+#ifdef HX_NATIVE
+        // Write the whole (8-byte) node value, not its low half: see InsertEvent.
+        *reinterpret_cast<intptr_t *>(mValue) = ev.value;
+#else
+        int &val = *mValue;
         val = ev.value;
+#endif
         return temp;
     } else {
         return mEvents[idx];
@@ -159,7 +164,24 @@ void DataEventList::InsertEvent(float start, float end, const DataNode &node, in
         CompEv event;
         event.start = start;
         event.end = end;
+#ifdef HX_NATIVE
+        // LP64: UncheckedInt() keeps only the low 32 bits of a kDataSymbol
+        // node's string pointer, and Event() used to write those 4 bytes back
+        // into the template node, whose high half still held the FIRST
+        // event's pointer. That reconstructs the right pointer only while every
+        // interned string sits in one 4 GB window -- true for TU5, false for RB3
+        // Deluxe, whose ~5,000 extra strings make the string table grow a
+        // buffer elsewhere ("Resizing string table"). A midi text event named
+        // after such a symbol then reached the track panel as a wild pointer
+        // and PanelDir::Handle's strcmp SIGSEGV'd a few seconds into every
+        // song (rbdx lane 3). Keep the full value. Same class as the Locale
+        // comparator fix.
+        event.value = node.Type() == kDataSymbol
+            ? reinterpret_cast<intptr_t>(node.UncheckedSym().Str())
+            : static_cast<intptr_t>(node.UncheckedInt());
+#else
         event.value = node.UncheckedInt();
+#endif
         if (mSize == 0) {
             mComps.reserve(32);
             mCompType = node.Type();
