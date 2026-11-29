@@ -94,12 +94,33 @@ bool Rb3AppIsFile(const std::string &p) {
     return stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode);
 }
 
+// RB3 Deluxe (rbdx lane, prototype): RB3_DELUXE_DIR=<dir> mounts Deluxe's
+// patch ark (<dir>/gen/patch_xbox.hdr, built by the rock-band-3-deluxe repo
+// into out/xbox) as the title content IN PLACE OF TU5. That is what the
+// Deluxe xex does: it rewrites the "UPDATE:" string at 0x82089B40 to "D:", so
+// on a console the TU5 package is never read and Deluxe's ark (a superset:
+// it carries all 41 files TU5 adds or changes) is the only patch. The Deluxe
+// xex also turns PlatformMgr::SetDiskError (0x82516320) into a blr, which is
+// how the TU5 checksum tables stop mattering over Deluxe's rebuilt .dtbs;
+// natively the equivalent is not registering them (rb3_app_gates.cpp).
+bool gRb3AppDeluxeMounted = false;
 const char *Rb3AppResolveTitleUpdate() {
     static std::string sDir;
     static int sState = -1; // -1 undecided, 0 bare disc, 1 mounted
     if (sState >= 0)
         return sState ? sDir.c_str() : nullptr;
     sState = 0;
+    const char *dx = std::getenv("RB3_DELUXE_DIR");
+    if (dx && *dx) {
+        sDir = dx;
+        sState = 1;
+        gRb3AppDeluxeMounted = true;
+        printf("rb3-app title update: RB3 DELUXE mounted from RB3_DELUXE_DIR=%s (replaces TU5; "
+               "TU5 checksum tables not registered)%s\n", dx,
+               Rb3AppIsFile(sDir + "/gen/patch_xbox.hdr") ? "" : " -- NOTIFY: no gen/patch_xbox.hdr there");
+        fflush(stdout);
+        return sDir.c_str();
+    }
     const char *env = std::getenv("RB3_TITLE_UPDATE_DIR");
     if (env && std::strcmp(env, "none") == 0) {
         printf("rb3-app title update: OPTED OUT (RB3_TITLE_UPDATE_DIR=none): bare disc, "
@@ -169,6 +190,11 @@ ContentMgr &TheContentMgr = gRb3AppContentMgr; // ring: native-real
 // NativeArchiveInit (platform/System_Native.cpp, every target) asks this weak
 // hook; only rb3-app defines it. Non-null = run the retail ArchiveInit.
 const char *Rb3NativeTitleContentPath() { return TheContentMgr.TitleContentPath(); } // ring: native-real
+// True when the mounted title content is RB3 Deluxe rather than TU5 (see above).
+bool Rb3NativeTitleContentIsDeluxe() { // ring: native-real
+    Rb3AppResolveTitleUpdate();
+    return gRb3AppDeluxeMounted;
+}
 
 // Retail: WebSvcMgrCurl.cpp binds TheWebSvcMgr to the curl web-service
 // manager; rb3-app excludes it (online ring, curl). An offline WebSvcMgr: the
