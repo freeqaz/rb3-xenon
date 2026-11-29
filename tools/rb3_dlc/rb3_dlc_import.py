@@ -187,7 +187,7 @@ def install_one(content_dir: str, src: str, extract: bool, copy: bool, verify_da
     songs = sum(1 for e in p.entries() if e.directory and p.path_of(e).count("/") == 1
                 and p.path_of(e).startswith("songs/"))
     print(f"installed {name}: title {p.title_id:08X} '{p.display_name}', {len(files)} files, "
-          f"~{songs} song dirs, {n_written} written, {mode}")
+          f"~{songs} song dirs, {n_written} written, {mode}", flush=True)
     return 0
 
 
