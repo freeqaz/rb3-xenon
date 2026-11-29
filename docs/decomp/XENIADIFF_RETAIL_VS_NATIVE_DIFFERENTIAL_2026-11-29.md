@@ -2,8 +2,9 @@
 
 Lane xeniadiff, branch `xeniadiff`, worktree `~/tmp/wt-xeniadiff`, base main `d496931a8`.
 Xenia side: worktree `~/tmp/xeniadiff/xwt`, Xenia branch **`xeniadiff`** at `3a03935d2`, on top of
-`rb3-update-mount-a63` `57c2484bb` (the `--update_root` mount). **Not landed and not pushed, in
-either repo.** Scratch, run dirs and logs: `~/tmp/xeniadiff/`.
+`rb3-update-mount-a63` `57c2484bb` (the `--update_root` mount). Landed in Xenia main as merge
+`7e8435127` (rebased to `03e6d21ec` + `07884a1a6`; fork-regress S0 PASS, only the two added cvars).
+Scratch, run dirs and logs: `~/tmp/xeniadiff/`.
 
 ## Goal
 
@@ -125,6 +126,33 @@ fewer than native and A'd a different song.
 **Native bugs found: none.** Every difference in this pair is explained by the instrument (probe
 sampling, RNG, press pacing on the emulator). The one observable that could have shown a scoring bug
 (the song) is inconclusive because the legs played different charts.
+
+### Rerun at 1 s spacing (coordinator, 2026-11-29)
+
+The 16 song-select DOWNs are now 20 ticks apart (`+52` ... `+352`, then `+380 a`): 1 s in Xenia,
+20 frames in rb3-app. Legs were run one at a time (only the xclean A/B queue shared the machine).
+
+| run | retail time cap | retail song | common score steps | retail last score |
+|---|---|---|---|---|
+| `x_song1s` vs `n_song1s` | 880 s | China Grove | 18 of 18, identical | 13,200 |
+| `x_song1sL` vs `n_song1s` | 1,580 s | China Grove | 22 of 22, identical | 16,400 |
+| `x_song1sX` vs `n_song1s` | 2,980 s | China Grove | 23 of 23, identical | 17,200 |
+
+Prediction before the rerun: same song, full common prefix, final band fields agree. Result: the
+same song (retail's first step is 200, as native's; the Centerfold run's was 700) and every score
+step retail reached equals native's. **Final score not compared:** no retail run reached the end of
+the song. Not a stall. Native scores 17,200 at song second 126.8, then has no phrase until 21,100 at
+179.2 s, and the song ends at 204.8 s (179.2 / 204.8 = 87.5%). Retail's last dumped frame
+(`x_song1sX/frames/frame_165600.ppm`) shows 87% song progress, 17,200, and an empty vocal lane. So
+retail ran out of time just before native's next step. Native's last three steps (21,100, 21,900,
+22,700) remain unchecked on retail.
+
+Why so slow: the Xenia binary is the Checked build, and stock upstream `XELOGAPU` logs every XMA
+context kick at Info level (2,043,953 lines in the 2,980 s run; `log_level = 2` does not filter it).
+Next try: a Release Xenia build, or a cap near 4,000 s.
+
+Native verdict for this walk: no native bug found. Menus 19/20 screens (the extra row is Xenia's
+250 ms poll); song identical over 23 score steps.
 
 ### Next step (first thing the next lane should do)
 
