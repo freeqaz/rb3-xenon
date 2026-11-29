@@ -121,12 +121,15 @@ void ReadCrkdGuitar(int pad, const milo::CrkdGuitarState &guitar, bool assign, i
     state.sticks[0][1] = -guitar.whammy;
     // TU5's Xbox guitar uses traditional_whammy_val = -(RX + 1) / 2.
     state.sticks[1][0] = 2.0f * guitar.whammy - 1.0f;
+    // The Xbox guitar reads tilt from RY in gameplay. Select is a separate
+    // button so tilting never emits the menu's lefty-toggle action.
+    state.sticks[1][1] = b & Guitar::Tilt ? -1.0f : 0.0f;
     state.buttons = (b & Guitar::Green ? 1u << kPad_Xbox_A : 0) |
                     (b & Guitar::Red ? 1u << kPad_Xbox_B : 0) |
                     (b & Guitar::Yellow ? 1u << kPad_Xbox_Y : 0) |
                     (b & Guitar::Blue ? 1u << kPad_Xbox_X : 0) |
                     (b & Guitar::Orange ? 1u << kPad_Xbox_LB : 0) |
-                    (b & Guitar::Overdrive ? 1u << kPad_Select : 0) |
+                    (b & Guitar::Select ? 1u << kPad_Select : 0) |
                     (b & Guitar::Start ? 1u << kPad_Start : 0) |
                     (b & Guitar::Up ? 1u << kPad_DUp : 0) |
                     (b & Guitar::Down ? 1u << kPad_DDown : 0) |
