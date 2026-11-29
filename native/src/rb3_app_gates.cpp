@@ -717,9 +717,14 @@ extern "C" void __wrap__ZN12QuestManager4InitEP9DataArray(void *self, void *a0) 
 // is found, or RB3_TITLE_UPDATE_DIR=<dir>) the real registrar runs; with none
 // (RB3_TITLE_UPDATE_DIR=none, or not found) it is skipped.
 const char *Rb3NativeTitleContentPath();
+bool Rb3NativeTitleContentIsDeluxe(); // rb3_app_native_glue.cpp
 extern "C" void __real__Z19SetFileChecksumDatav(void);
 extern "C" void __wrap__Z19SetFileChecksumDatav(void) { // ring: native-real
-    if (Rb3NativeTitleContentPath()) {
+    if (Rb3NativeTitleContentIsDeluxe()) {
+        printf("  [GATED] rb3-app SetFileChecksumData() -- RB3 Deluxe mounted: its xex blr's SetDiskError, so the TU5 table "
+               "is never enforced over Deluxe's rebuilt files; not registered\n");
+        fflush(stdout);
+    } else if (Rb3NativeTitleContentPath()) {
         __real__Z19SetFileChecksumDatav();
         rb3_app_gate("SetFileChecksumData()");
     } else {
@@ -731,7 +736,11 @@ extern "C" void __wrap__Z19SetFileChecksumDatav(void) { // ring: native-real
 
 extern "C" void __real__Z23SetSongMidiChecksumDatav(void);
 extern "C" void __wrap__Z23SetSongMidiChecksumDatav(void) { // ring: native-real
-    if (Rb3NativeTitleContentPath()) {
+    if (Rb3NativeTitleContentIsDeluxe()) {
+        printf("  [GATED] rb3-app SetSongMidiChecksumData() -- RB3 Deluxe mounted: its xex blr's SetDiskError, so the TU5 table "
+               "is never enforced over Deluxe's rebuilt files; not registered\n");
+        fflush(stdout);
+    } else if (Rb3NativeTitleContentPath()) {
         __real__Z23SetSongMidiChecksumDatav();
         rb3_app_gate("SetSongMidiChecksumData()");
     } else {

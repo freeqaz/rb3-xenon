@@ -613,8 +613,20 @@ DataArray *DataNode::Array(const DataArray *source) const {
 // NO retail function in band.exe tests r11 against 0x10 -- so retail's Array
 // carries no runtime test and reduces to the identical nine words as Int, which
 // is why /OPT:ICF folded the two spellings onto 0x8274b0f8.
+//
+// Retail's missing test is load-bearing for shipped data: RB3 Deluxe's
+// dx_custom_texture_setter (dx/track/textures/dx_track_texture_funcs.dta:72)
+// writes `{! {find_exists $customtex}}` with $customtex a STRING (search_replace
+// stores one), i.e. "is this a non-null array" over a string node. Retail's
+// Array() hands back the string's own storage DataArray (Load allocates one for
+// every kDataString / kDataGlob node, natively too), find_exists returns it,
+// and the test reads true. The dev assert below turned that into a FAIL and
+// a SIGSEGV entering every song under Deluxe. So for strings and globs return
+// what retail returns -- a real DataArray natively, with the negative size
+// every loop over it already tolerates -- and keep the assert only for types
+// whose mValue is not an array pointer at all (retail would hand back garbage).
 #if defined(MILO_DEBUG) && defined(HX_NATIVE)
-    if (n.mType != kDataArray) {
+    if (n.mType != kDataArray && n.mType != kDataString && n.mType != kDataGlob) {
         String s;
         n.Print(s, true);
         if (source)

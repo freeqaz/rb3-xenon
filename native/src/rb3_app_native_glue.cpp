@@ -80,6 +80,7 @@ CriticalSection *gMemStackLock = nullptr; // ring: native-real
 // everywhere else, so every other target keeps the bare-disc archive path.
 #include <cstdlib>
 #include <cstring>
+#include <strings.h>
 #include <string>
 #include <sys/stat.h>
 #ifndef RB3_APP_MAIN_CHECKOUT
@@ -94,12 +95,33 @@ bool Rb3AppIsFile(const std::string &p) {
     return stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode);
 }
 
+// RB3 Deluxe (rbdx lane, prototype): RB3_DELUXE_DIR=<dir> mounts Deluxe's
+// patch ark (<dir>/gen/patch_xbox.hdr, built by the rock-band-3-deluxe repo
+// into out/xbox) as the title content IN PLACE OF TU5. That is what the
+// Deluxe xex does: it rewrites the "UPDATE:" string at 0x82089B40 to "D:", so
+// on a console the TU5 package is never read and Deluxe's ark (a superset:
+// it carries all 41 files TU5 adds or changes) is the only patch. The Deluxe
+// xex also turns PlatformMgr::SetDiskError (0x82516320) into a blr, which is
+// how the TU5 checksum tables stop mattering over Deluxe's rebuilt .dtbs;
+// natively the equivalent is not registering them (rb3_app_gates.cpp).
+bool gRb3AppDeluxeMounted = false;
 const char *Rb3AppResolveTitleUpdate() {
     static std::string sDir;
     static int sState = -1; // -1 undecided, 0 bare disc, 1 mounted
     if (sState >= 0)
         return sState ? sDir.c_str() : nullptr;
     sState = 0;
+    const char *dx = std::getenv("RB3_DELUXE_DIR");
+    if (dx && *dx) {
+        sDir = dx;
+        sState = 1;
+        gRb3AppDeluxeMounted = true;
+        printf("rb3-app title update: RB3 DELUXE mounted from RB3_DELUXE_DIR=%s (replaces TU5; "
+               "TU5 checksum tables not registered)%s\n", dx,
+               Rb3AppIsFile(sDir + "/gen/patch_xbox.hdr") ? "" : " -- NOTIFY: no gen/patch_xbox.hdr there");
+        fflush(stdout);
+        return sDir.c_str();
+    }
     const char *env = std::getenv("RB3_TITLE_UPDATE_DIR");
     if (env && std::strcmp(env, "none") == 0) {
         printf("rb3-app title update: OPTED OUT (RB3_TITLE_UPDATE_DIR=none): bare disc, "
@@ -169,6 +191,104 @@ ContentMgr &TheContentMgr = gRb3AppContentMgr; // ring: native-real
 // NativeArchiveInit (platform/System_Native.cpp, every target) asks this weak
 // hook; only rb3-app defines it. Non-null = run the retail ArchiveInit.
 const char *Rb3NativeTitleContentPath() { return TheContentMgr.TitleContentPath(); } // ring: native-real
+// True when the mounted title content is RB3 Deluxe rather than TU5 (see above).
+bool Rb3NativeTitleContentIsDeluxe() { // ring: native-real
+    Rb3AppResolveTitleUpdate();
+    return gRb3AppDeluxeMounted;
+}
+
+// RB3 Deluxe's GAME: device (rbdx lane 3). Deluxe keeps its user files --
+// dx_settings.dta, dx_modifiers.dta, dx_values.dta, dx_event_config.dta,
+// last_log.dta, dx_playlist.dta, dx_track_theme_*.dta, main_background.bik,
+// custom_textures/ -- under DX_GAMEDATA_ROOT, which is "GAME:/" on HX_XBOX
+// (_ark/dx/read_write/dx_paths.dta), and reads/writes them with the stock
+// read_file / write_file / file_exists / file_list DataFuncs. On a console
+// GAME: is the directory default.xex was launched from, i.e. Deluxe's install
+// dir, which is both readable and writable. Natively there is no such device,
+// so every boot failed its settings write ("Failed to save Deluxe Settings",
+// dx_settings_error_screen) and used defaults.
+//
+// Natively, while Deluxe is mounted, GAME:/<rest> maps to
+//   write: <save dir>/<rest>
+//   read:  <save dir>/<rest> if it exists, else <RB3_DELUXE_DIR>/<rest> if that
+//          exists (the console's single install dir, so files a user drops next
+//          to Deluxe's gen/ -- custom_textures/, a main_background.bik -- still
+//          resolve), else <save dir>/<rest> (so the open fails there cleanly).
+// The save dir is RB3_DELUXE_SAVE_DIR, else $XDG_DATA_HOME/rb3-app/deluxe,
+// else ~/.local/share/rb3-app/deluxe; it is created on first use. Writes never
+// land in RB3_DELUXE_DIR (a build output of the Deluxe repo). Enumeration
+// (file_list) sees the save dir only. Without Deluxe GAME: stays unmapped,
+// exactly as before.
+static bool Rb3AppMkdirs(const std::string &dir) {
+    std::string cur;
+    size_t i = 0;
+    while (i <= dir.size()) {
+        size_t j = dir.find('/', i);
+        if (j == std::string::npos) j = dir.size();
+        cur = dir.substr(0, j);
+        if (!cur.empty()) mkdir(cur.c_str(), 0755);
+        i = j + 1;
+    }
+    struct stat st;
+    return stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static const std::string &Rb3AppDeluxeSaveDir() {
+    static std::string sDir;
+    static bool sResolved = false;
+    if (sResolved) return sDir;
+    sResolved = true;
+    const char *env = std::getenv("RB3_DELUXE_SAVE_DIR");
+    const char *xdg = std::getenv("XDG_DATA_HOME");
+    const char *home = std::getenv("HOME");
+    if (env && *env)
+        sDir = env;
+    else if (xdg && *xdg == '/')
+        sDir = std::string(xdg) + "/rb3-app/deluxe";
+    else if (home && *home)
+        sDir = std::string(home) + "/.local/share/rb3-app/deluxe";
+    while (sDir.size() > 1 && sDir.back() == '/') sDir.pop_back();
+    if (sDir.empty() || !Rb3AppMkdirs(sDir)) {
+        printf("rb3-app deluxe: NOTIFY: GAME: save dir '%s' unusable; Deluxe settings will not "
+               "persist\n", sDir.c_str());
+        sDir.clear();
+    } else {
+        printf("rb3-app deluxe: GAME: -> %s (writes), falling back to %s for reads\n",
+               sDir.c_str(), Rb3AppResolveTitleUpdate());
+    }
+    fflush(stdout);
+    return sDir;
+}
+
+// Consumed by xdk_shims.cpp's NativeContentPath / NativeContentWritePath.
+bool Rb3NativeGamePath(const char *path, bool forWrite, char *out, size_t capacity) { // ring: native-real
+    if (!path || strncasecmp(path, "GAME:", 5) != 0) return false;
+    if (!Rb3NativeTitleContentIsDeluxe()) return false;
+    const std::string &save = Rb3AppDeluxeSaveDir();
+    if (save.empty()) return false;
+    std::string rest(path + 5);
+    for (char &c : rest) {
+        if (c == '\\') c = '/';
+    }
+    size_t lead = rest.find_first_not_of('/');
+    rest = lead == std::string::npos ? std::string() : rest.substr(lead);
+    // No climbing out of the device root.
+    if (rest == ".." || rest.compare(0, 3, "../") == 0 || rest.find("/../") != std::string::npos
+        || (rest.size() >= 3 && rest.compare(rest.size() - 3, 3, "/..") == 0))
+        return false;
+    std::string host = rest.empty() ? save : save + "/" + rest;
+    if (!forWrite && !rest.empty()) {
+        struct stat st;
+        const char *dx = Rb3AppResolveTitleUpdate();
+        if (stat(host.c_str(), &st) != 0 && dx) {
+            std::string alt = std::string(dx) + "/" + rest;
+            if (stat(alt.c_str(), &st) == 0) host = alt;
+        }
+    }
+    if (host.size() >= capacity) return false;
+    memcpy(out, host.c_str(), host.size() + 1);
+    return true;
+}
 
 // Retail: WebSvcMgrCurl.cpp binds TheWebSvcMgr to the curl web-service
 // manager; rb3-app excludes it (online ring, curl). An offline WebSvcMgr: the

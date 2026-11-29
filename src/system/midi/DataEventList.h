@@ -47,7 +47,14 @@ public:
     struct CompEv {
         float start;
         float end;
+#ifdef HX_NATIVE
+        // Retail stores the compressed element's raw 4-byte node value -- an
+        // int, or a Symbol's string pointer (kDataSymbol) -- in an int. On LP64
+        // a Symbol pointer is 8 bytes; see DataEventList.cpp.
+        intptr_t value;
+#else
         int value;
+#endif
     };
 
     DataEventList();

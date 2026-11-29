@@ -50,6 +50,15 @@ void Movie::Init() {
 
 void Movie::Terminate() { TheMovieSys.Terminate(); }
 
+// Retail (Impl::SetTimeCallback, the !HX_NATIVE arm below) swaps the clock a
+// movie's frames follow and returns the previous one. The only caller is
+// Splash::PrepareNext (Splash.cpp:167), which installs nullptr ("play in real
+// time") for a splash milo that carries a TexMovie -- TU5's splash has none,
+// RB3 Deluxe's does (rbdx lane). No native MovieImpl takes an external clock
+// (Rb3AppMovieImpl's timed mode follows TaskMgrDeltaSeconds), so there is
+// nothing to swap: the previous callback is always null.
+float (*Movie::SetTimeCallback(float (*)()))() { return nullptr; }
+
 void Movie::Validate() { TheMovieSys.Validate(); }
 
 void Movie::Save(BinStream *stream) { mImpl->Save(stream); }
