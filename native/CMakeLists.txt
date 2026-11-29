@@ -62,6 +62,24 @@ elseif(NOT RB3X_SANITIZE STREQUAL "")
     message(FATAL_ERROR "RB3X_SANITIZE='${RB3X_SANITIZE}': only 'address' or 'address,undefined' is supported")
 endif()
 
+# --- Default build type: optimized ---------------------------------------------
+# Until 2026-11-29 nothing set a build type, so every configure that did not pass
+# -DCMAKE_BUILD_TYPE (native_build_gate.sh, build-macos.sh, the walk build.sh
+# scripts, every GPD/Mac play build) compiled at clang's -O0: a perf profile of
+# rb3-app in a song on the GPD had un-inlined std::array::operator[] and
+# std::equal_to near the top. An empty build type now means RelWithDebInfo
+# (-O2 -g -DNDEBUG, what dc3-decomp's native build uses). This also rewrites an
+# existing build dir's empty cache entry, so its next build recompiles everything
+# once. Ask for -O0 explicitly with -DCMAKE_BUILD_TYPE=Debug.
+# The sanitizer build keeps an empty build type: it is -O0 on purpose (see above).
+get_property(_rb3x_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT _rb3x_multi_config AND NOT CMAKE_BUILD_TYPE AND RB3X_SANITIZE STREQUAL "")
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING
+        "Build type: empty means RelWithDebInfo here (Debug for -O0)" FORCE)
+    message(STATUS "CMAKE_BUILD_TYPE was empty: defaulting to RelWithDebInfo (-O2 -g)")
+endif()
+message(STATUS "rb3-xenon native build type: '${CMAKE_BUILD_TYPE}'")
+
 # --- MSVC-compat + decomp flags (mirrors dc3-decomp native build) ---
 set(MS_COMPAT_FLAGS
     -fms-extensions
