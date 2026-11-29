@@ -9,6 +9,8 @@
 // (void) result. Member functions take `this` as the first argument, which is
 // the Itanium ABI for a non-virtual direct call. Generated from App.cpp.o's
 // undefined symbols; the list is rb3_app_gates.txt.
+#include <algorithm>
+#include <iterator>
 #include <cstring>
 #include "utl/MakeString.h"
 #include "net/Net.h"
@@ -441,11 +443,19 @@ extern "C" int rb3_app_xdk_live_enum_handles();
 extern "C" const char *rb3_app_xdk_package_dir();
 // Package directories in the store: a directory entry <name> with a regular
 // file <name>.xcontent beside it. A missing store directory holds none.
-static int rb3_app_count_package_dirs(const std::string &base) {
+// skipIgnored drops the names XboxContentMgr::PollRefresh ignores (the profile
+// saves), for the saved-game (type 1) directory.
+static int rb3_app_count_package_dirs(const std::string &base, bool skipIgnored = false) {
+    static const char *const kIgnored[] = {"rbsongcache", "rb2songcache", "band", "band3",
+                                           "netcache", "Song Export", "globaloptions", "songcache"};
     int n = 0;
     if (DIR *d = opendir(base.c_str())) {
         while (struct dirent *ent = readdir(d)) {
             if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+            if (skipIgnored && std::find_if(std::begin(kIgnored), std::end(kIgnored), [&](const char *s) {
+                    return !strcmp(s, ent->d_name);
+                }) != std::end(kIgnored))
+                continue;
             std::string path = base + "/" + ent->d_name;
             struct stat dir, sidecar;
             if (stat(path.c_str(), &dir) == 0 && S_ISDIR(dir.st_mode)
@@ -459,7 +469,12 @@ static int rb3_app_count_package_dirs(const std::string &base) {
 static void rb3_app_check_content_refresh() { // ring: native-real
     bool isXbox = dynamic_cast<XboxContentMgr *>(&TheContentMgr) != nullptr;
     const std::string packageDir = rb3_app_xdk_package_dir();
-    const int packages = rb3_app_count_package_dirs(packageDir);
+    // XboxContentMgr also mounts public saved games (type 1, enumerator 5) that
+    // are not on its ignored list, e.g. an installed RB1 export.
+    std::string savedGameDir = packageDir;
+    if (savedGameDir.size() >= 8) savedGameDir.replace(savedGameDir.size() - 8, 8, "00000001");
+    const int packages = rb3_app_count_package_dirs(packageDir)
+                       + rb3_app_count_package_dirs(savedGameDir, true);
     const int expected = 1 + packages;
     int enumsBefore = rb3_app_xdk_live_enum_handles();
     int polls = 0, contents = -1, state = -1;
@@ -469,7 +484,7 @@ static void rb3_app_check_content_refresh() { // ring: native-real
     if (!isXbox || !done || contents != expected || enumsAfter != enumsBefore) {
         printf("  [FAIL] rb3-app content refresh: TheContentMgr %s an XboxContentMgr; "
                "after %d PollRefresh: state %d, refresh_done %d, %d contents (expected %d: 1 root + "
-               "%d packages in %s), live enumerators %d -> %d\n",
+               "%d packages in %s and its 00000001 sibling), live enumerators %d -> %d\n",
                isXbox ? "is" : "is NOT", polls, state, (int)done, contents, expected, packages,
                packageDir.c_str(), enumsBefore, enumsAfter);
         printf("RESULT: GATE FAILED (content refresh)\n");
