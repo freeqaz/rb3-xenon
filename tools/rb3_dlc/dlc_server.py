@@ -200,6 +200,7 @@ class Library:
         self.catalog_gz = b""
         self.catalog_etag = ""
         self.catalog_tsv = b""
+        self.catalog_tsv_gz = b""
         self._pkgs: dict[str, Package] = {}
         self._spans: dict[tuple[str, str], list[list[int]]] = {}
         self._spans_lock = threading.Lock()
@@ -311,6 +312,7 @@ class Library:
                          f"\t{p['size']}\t{clean(p['display_name'])}")
             lines.extend(f"F {f['size']}\t{f['path']}" for f in p["files"])
         self.catalog_tsv = ("\n".join(lines) + "\n").encode()
+        self.catalog_tsv_gz = gzip.compress(self.catalog_tsv, 6)
         print(f"dlc_server: {len(self.packs)} packs, {cat['song_count']} songs, catalog "
               f"{len(self.catalog_raw)} B ({len(self.catalog_gz)} B gzip), {time.time() - t0:.1f}s",
               flush=True)
@@ -437,8 +439,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_catalog(self, head: bool, tsv: bool = False):
         lib = self.lib
-        if tsv:
-            return self.send_small(200, lib.catalog_tsv, "text/plain; charset=utf-8", head=head)
         if self.headers.get("If-None-Match") == lib.catalog_etag:
             self.send_response(304)
             self.send_header("ETag", lib.catalog_etag)
@@ -446,9 +446,12 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         gz = "gzip" in (self.headers.get("Accept-Encoding") or "")
-        body = lib.catalog_gz if gz else lib.catalog_raw
+        if tsv:
+            body = lib.catalog_tsv_gz if gz else lib.catalog_tsv
+        else:
+            body = lib.catalog_gz if gz else lib.catalog_raw
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "text/plain; charset=utf-8" if tsv else "application/json")
         if gz:
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Vary", "Accept-Encoding")
