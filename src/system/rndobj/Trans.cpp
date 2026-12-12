@@ -489,7 +489,17 @@ void RndTransformable::SetWorldXfm(const Transform &tf) {
     // directly; mDirty=false means WorldXfm() will hand this cached value back
     // forever, and `W == L*parentW` is NOT expected to hold for it.
     mWorldWriterTag = kWorldPublished;
+#ifdef __EMSCRIPTEN__
+    // rb3x-web: on wasm __builtin_return_address lowers to emscripten's JS
+    // _emscripten_return_address, which builds and parses `new Error().stack`
+    // on every call. SetWorldXfm runs thousands of times a frame (crowd,
+    // characters, IK), and that stack walk over the JSPI stack was ~44% of the
+    // renderer's CPU on the title screen (perf + --perf-basic-prof, 2026-12-12).
+    // The caller is a native debugging aid only (main_render.cpp's dump).
+    mWorldPubCaller = nullptr;
+#else
     mWorldPubCaller = __builtin_return_address(0);
+#endif
 #endif
     UpdatedWorldXfm();
     FOREACH (it, mChildren) {
