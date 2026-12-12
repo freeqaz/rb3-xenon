@@ -118,6 +118,7 @@
     var c = hold.ctx;
     if (hold.on || !c || c.state !== 'running' || !(Module.rb3xStemsLive > 0) || net.waiting <= 0) return;
     hold.on = true; hold.since = performance.now(); hold.count++; hold.resumeWanted = false;
+    hold.failAt = net.failures + net.retrying;
     c.suspend().catch(function () {});
     console.warn('[rb3x-hold] song held: a data read has waited ' + (hold.since - net.waitSince).toFixed(0) + ' ms (hold #' + hold.count + ')');
     notify();
@@ -126,7 +127,8 @@
     if (!hold.on) return;
     var now = performance.now(), d = now - hold.since;
     hold.on = false; hold.heldMs += d; hold.lastEnd = now;
-    hold.log.push([Math.round(hold.since), Math.round(d)]); if (hold.log.length > 64) hold.log.shift();
+    // outage: a request failed during the hold (the server, not the link's speed)
+    hold.log.push([Math.round(hold.since), Math.round(d), net.failures + net.retrying !== hold.failAt]); if (hold.log.length > 64) hold.log.shift();
     origResume.call(hold.ctx).catch(function () {});
     console.warn('[rb3x-hold] song resumed after ' + (d / 1000).toFixed(1) + ' s held');
     notify();
@@ -142,11 +144,12 @@
     holdEnd();
   };
   hold.recent = function () { return hold.on || performance.now() - hold.lastEnd < 2000; };
-  // Held seconds over the last `win` ms (the slow-link notice in index.html reads it).
-  hold.heldIn = function (win) {
+  // Held seconds over the last `win` ms (the slow-link notice in index.html reads it);
+  // slowOnly: only holds during which no request failed (a slow link, not an outage).
+  hold.heldIn = function (win, slowOnly) {
     var now = performance.now(), from = now - win, s = 0;
-    for (var i = 0; i < hold.log.length; i++) { var a = hold.log[i][0], b = a + hold.log[i][1]; if (b > from) s += b - Math.max(a, from); }
-    if (hold.on) s += now - Math.max(hold.since, from);
+    for (var i = 0; i < hold.log.length; i++) { var a = hold.log[i][0], b = a + hold.log[i][1]; if (b > from && !(slowOnly && hold.log[i][2])) s += b - Math.max(a, from); }
+    if (hold.on && !(slowOnly && net.failures + net.retrying !== hold.failAt)) s += now - Math.max(hold.since, from);
     return s / 1000;
   };
   // The page's first-gesture audio unlock (help card close, panel buttons): resume the

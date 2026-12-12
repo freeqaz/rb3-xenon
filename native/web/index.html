@@ -287,19 +287,20 @@ window.rb3xNetChanged = function (n) {
 // until its data arrives instead of skipping it. If that keeps happening (5 s or more of
 // song held over 30 s, in 2 or more holds, with no request failing), say why, once a
 // session, at the top of the page (clear of the note highway); it goes 15 s after the
-// holds stop.
+// holds stop. Holds during which a request failed are an outage (the reconnect notice
+// and the panel cover those) and do not count.
 (function () {
   var box = document.getElementById('slow'), shownAt = 0, done = false;
   setInterval(function () {
     var M = window.Module || {}, h = M.rb3xHold, n = M.rb3xNet, now = performance.now();
     if (!h || !n) return;
-    if (!shownAt && !done && n.retrying === 0 && !n.gaveUp && h.count >= 2 && h.heldIn(30000) >= 5) {
+    if (!shownAt && !done && n.retrying === 0 && !n.gaveUp && h.count >= 2 && h.heldIn(30000, true) >= 5) {
       shownAt = now; done = true;
       box.textContent = 'Your connection is slower than the song needs. The song pauses until its ' +
         'data arrives and then carries on from the same place, so it will keep stopping on this ' +
         'connection. A song played once is kept in this browser and plays through next time.';
       box.classList.add('on');
-      console.warn('[rb3x-page] slow-link notice shown (' + h.heldIn(30000).toFixed(1) + ' s held in 30 s, ' + h.count + ' holds)');
+      console.warn('[rb3x-page] slow-link notice shown (' + h.heldIn(30000, true).toFixed(1) + ' s held in 30 s, ' + h.count + ' holds)');
     } else if (shownAt && now - shownAt > 15000 && h.heldIn(15000) === 0) {
       shownAt = 0; box.classList.remove('on');
     }
