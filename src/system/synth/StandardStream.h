@@ -109,6 +109,27 @@ public:
 
 #ifdef HX_NATIVE
     static float sAudioOffsetMs;
+    // Read-only clock probe for rb3-app's RB3_APP_PAUSE_CLOCK_LOG (lane rbx-pause):
+    // the stream's reported time, its device position (GetRawTime), its VarTimer,
+    // the native wall-clock fallback state and the state machine, side by side.
+    struct NativeClockProbe {
+        float time, raw, timer, wallMs, startMs;
+        int state;
+        bool timerRunning, fallback, wallStarted, wallRunning;
+    };
+    void ProbeClocks(NativeClockProbe &p) {
+        p.time = GetTime();
+        p.raw = (!mChannels.empty() && mSampleRate != 0) ? GetRawTime() : mStartMs;
+        p.timer = mTimer.Ms();
+        p.timerRunning = mTimer.Running();
+        mWallClock.Split();
+        p.wallMs = mWallClock.Ms();
+        p.wallRunning = mWallClock.Running();
+        p.startMs = mStartMs;
+        p.state = mState;
+        p.fallback = mUseTimerFallback;
+        p.wallStarted = mWallClockStarted;
+    }
 #endif
 
 private:

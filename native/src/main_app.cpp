@@ -88,6 +88,8 @@
 #include "bandtrack/GemManager.h"
 #include "bandtrack/NowBar.h"
 #include "beatmatch/MasterAudio.h"
+#include "synth/StandardStream.h"
+#include "audio/AudioDevice.h"
 #include "rndobj/Rnd.h"
 #include "synth/Synth.h"
 #include "synth/Faders.h"
@@ -569,6 +571,62 @@ void LogOptions() {
     }
 }
 
+// RB3_APP_PAUSE_CLOCK_LOG=1 (lane rbx-pause): while a Game exists, one `rb3-app: frame N
+// pclock ...` line a wall-clock second, on every Game pause change and on the 12 frames after
+// one, with every candidate song clock side by side: wall= seconds since App::Run; dev= 1
+// when an audio output device is open (MILO_AUDIO=1; 0 headless, no device); paused= Game::mIsPaused; song= TaskMgr kRealTime (the clock the gem track
+// and scoring read), delayed= kDelayedTime, beat= TaskMgr beat; audio= MasterAudio::GetTime
+// (stream time + offset, what Game::Poll feeds the song clock); the song stream's raw=
+// device position (GetRawTime, bytes the receivers consumed), timer= its VarTimer (run=),
+// st= its state (2 playing, 3 stopped), fb= the native wall-clock fallback flag and wall= its
+// detection timer; s2t= Game::GetSongToTaskMgrMs; d.song-audio and d.raw-timer are the two
+// differences a pause must leave unchanged. Read-only (the probe Splits two running Timers,
+// which only folds elapsed cycles, as every Ms() read does).
+void LogPauseClock() {
+    static const bool on = [] {
+        const char *v = getenv("RB3_APP_PAUSE_CLOCK_LOG");
+        return v && v[0] && strcmp(v, "0") != 0;
+    }();
+    if (!on) return;
+    static double lastWall = -1.0;
+    static int lastPaused = -1, burst = 0;
+    if (!TheGame || !TheGame->GetBeatMaster() || !TheGame->GetBeatMaster()->GetAudio()) {
+        lastPaused = -1;
+        return;
+    }
+    const double wall = SecondsSinceRun();
+    const int paused = TheGame->mIsPaused;
+    const char *why = nullptr;
+    if (paused != lastPaused) {
+        why = lastPaused < 0 ? "game" : (paused ? "PAUSE" : "UNPAUSE");
+        burst = paused ? 0 : 12;
+        lastPaused = paused;
+    } else if (burst > 0) {
+        --burst;
+        why = "after";
+    } else if (wall - lastWall >= 1.0) {
+        why = "tick";
+    }
+    if (!why) return;
+    lastWall = wall;
+    MasterAudio *ma = TheGame->GetBeatMaster()->GetAudio();
+    float audio = ma->GetTime();
+    StandardStream *ss = dynamic_cast<StandardStream *>(ma->GetSongStream());
+    StandardStream::NativeClockProbe p = {};
+    if (ss) ss->ProbeClocks(p);
+    const float song = TheTaskMgr.Seconds(TaskMgr::kRealTime) * 1000.0f;
+    printf("rb3-app: frame %d pclock %s wall=%.3f dev=%d paused=%d song=%.1f delayed=%.1f "
+           "beat=%.3f audio=%.1f raw=%.1f timer=%.1f run=%d st=%d fb=%d wall=%.1f/%d s2t=%.1f "
+           "lastpoll=%.1f d.song-audio=%.1f d.raw-timer=%.1f\n",
+           gFramesStarted, why, wall,
+           (int)AudioDevice::GetInstance().IsInitialized(),
+           paused, song, TheTaskMgr.Seconds(TaskMgr::kDelayedTime) * 1000.0f,
+           TheTaskMgr.Beat(), audio, p.raw, p.timer, (int)p.timerRunning, p.state, (int)p.fallback,
+           p.wallMs, (int)p.wallRunning, TheGame->GetSongToTaskMgrMs(), TheGame->mLastPollMs,
+           song - audio, p.raw - p.timer);
+    fflush(stdout);
+}
+
 int EnvInt(const char *name, int dflt) {
     const char *v = getenv(name);
     return v && *v ? atoi(v) : dflt;
@@ -605,6 +663,7 @@ extern "C" void __wrap__Z10SystemPollb(bool b) { // ring: native-real
         LogModifiers();
         LogSongSel();
         LogOptions();
+        LogPauseClock();
     }
     __real__Z10SystemPollb(b);
 }
