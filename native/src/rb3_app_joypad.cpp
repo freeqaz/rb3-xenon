@@ -42,6 +42,7 @@
 #include "os/User.h"
 #include "os/Debug.h"
 #include "ui/UI.h"
+#include "platform/JoypadKeyMap.h"
 #include "platform/JoypadNativeSource.h"
 #include "platform/JoypadScriptHook.h"
 #if defined(__APPLE__) || defined(__linux__)
@@ -74,6 +75,8 @@ extern GLFWwindow *gNativeWindow;
 
 namespace {
 JoypadNativePadState gPad[kNumJoypads];
+int gKeyboardPad = -1; // lane rbx-kbd: the keyboard's pad in a window; -1 none
+bool IsKeyboardPad(int pad) { return pad >= 0 && pad == gKeyboardPad; }
 #if defined(__APPLE__) || defined(__linux__)
 BYTE PadSubType();
 milo::CrkdGuitars<kNumJoypads> gCrkdGuitars;
@@ -111,25 +114,11 @@ void ReadHxDrums(int pad, const milo::HxDrumState &kit, bool assign) {
     if (kit.hat & GLFW_HAT_RIGHT) state.buttons |= 1u << kPad_DRight;
 }
 
-// Extra guitar bindings for the Mac launcher's keyboard fallback. Keep the
-// engine's normal menu keys and leave physical controllers on their own path.
-void ReadKeyboardGuitar(JoypadNativePadState &state) {
-    if (PadSubType() != 6 || glfwJoystickIsGamepad(0) || !TheUI || !TheUI->CurrentScreen()) return;
-    const char *screen = TheUI->CurrentScreen()->Name();
-    if (strcmp(screen, "game_screen") && strcmp(screen, "practice_game_screen")) return;
-    static const struct { int key; JoypadButton button; } bindings[] = {
-        {GLFW_KEY_1, kPad_Xbox_A}, {GLFW_KEY_2, kPad_Xbox_B},
-        {GLFW_KEY_3, kPad_Xbox_Y}, {GLFW_KEY_4, kPad_Xbox_X},
-        {GLFW_KEY_5, kPad_Xbox_LB}, {GLFW_KEY_J, kPad_DUp}, {GLFW_KEY_K, kPad_DDown}
-    };
-    if (glfwGetKey(gNativeWindow, GLFW_KEY_LEFT_SUPER) || glfwGetKey(gNativeWindow, GLFW_KEY_RIGHT_SUPER) ||
-        glfwGetKey(gNativeWindow, GLFW_KEY_LEFT_CONTROL) || glfwGetKey(gNativeWindow, GLFW_KEY_RIGHT_CONTROL) ||
-        glfwGetKey(gNativeWindow, GLFW_KEY_LEFT_ALT) || glfwGetKey(gNativeWindow, GLFW_KEY_RIGHT_ALT)) return;
-    for (const auto &binding : bindings) {
-        if (glfwGetKey(gNativeWindow, binding.key) == GLFW_PRESS)
-            state.buttons |= 1u << binding.button;
-    }
-}
+#endif // __linux__
+#if defined(__APPLE__) || defined(__linux__)
+// (The drum kit is Linux-only; everything below is both platforms'. Until
+// rbx-kbd the __linux__ block above ran on to here, so a macOS build of
+// rb3-app had no ReadCrkdGuitar or ReadKeyboardGuitar, which JoypadPoll calls.)
 
 void ReadCrkdGuitar(int pad, const milo::CrkdGuitarState &guitar, bool assign, int poll) {
     const bool active = assign && guitar.connected;
@@ -406,30 +395,299 @@ void JoypadInit() {
 
 void JoypadReset() { JoypadResetXboxPC(4); }
 
+#if defined(__APPLE__) || defined(__linux__)
+namespace {
+// RB3_APP_FAKE_INSTRUMENT=guitar|drums (lane rbx-kbd, test seam): pad 0 reads as
+// an idle CRKD guitar (its USB dongle plugged in, the guitar away: the owner's
+// GPD) or an idle Harmonix drum kit, when no real one is on pad 0. Window mode
+// only, as the real instruments are. Lets a real-window run on a box with no
+// instrument check what the keyboard does next to one; unset, nothing changes.
+int FakeInstrument() { // 0 none, 1 guitar, 2 drums
+    static const int kind = [] {
+        const char *v = getenv("RB3_APP_FAKE_INSTRUMENT");
+        if (!v || !v[0]) return 0;
+        int k = !strcmp(v, "guitar") ? 1 : !strcmp(v, "drums") ? 2 : -1;
+        if (k < 0) {
+            fprintf(stderr, "rb3-app joypad: RB3_APP_FAKE_INSTRUMENT=%s is not guitar or drums\n", v);
+            fflush(stderr);
+            _Exit(2);
+        }
+        fprintf(stderr, "rb3-app joypad: RB3_APP_FAKE_INSTRUMENT=%s: an idle %s on pad 0\n", v,
+                k == 1 ? "CRKD guitar" : "Harmonix drum kit");
+        return k;
+    }();
+    return kind;
+}
+
+// RB3_APP_FAKE_INSTRUMENT_INPUT=FILE (lane rbx-kbd2, test seam, with
+// RB3_APP_FAKE_INSTRUMENT=guitar): the fake guitar's held buttons, re-read from
+// FILE once a poll: names separated by spaces, of green red yellow blue orange
+// start select up down left right tilt (up / down strum in a song); an empty
+// file holds nothing. A driver outside the process plays the guitar player who
+// owns pad 0 and leads, as the owner's CRKD guitar does, while the keyboard
+// drops in beside it. Unset, the guitar stays idle.
+milo::CrkdGuitarState gFakeGuitar = [] {
+    milo::CrkdGuitarState g;
+    g.connected = true;
+    return g;
+}();
+
+void FakeGuitarRefresh() {
+    static const char *path = getenv("RB3_APP_FAKE_INSTRUMENT_INPUT");
+    gFakeGuitar = milo::CrkdGuitarState{};
+    gFakeGuitar.connected = true;
+    if (!path || !path[0]) return;
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char buf[256];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    using Guitar = milo::CrkdGuitarState;
+    static const struct { const char *name; unsigned bit; } kNames[] = {
+        {"green", Guitar::Green}, {"red", Guitar::Red},       {"yellow", Guitar::Yellow},
+        {"blue", Guitar::Blue},   {"orange", Guitar::Orange}, {"start", Guitar::Start},
+        {"select", Guitar::Select}, {"up", Guitar::Up},       {"down", Guitar::Down},
+        {"left", Guitar::Left},   {"right", Guitar::Right},   {"tilt", Guitar::Tilt},
+    };
+    char *save = nullptr;
+    for (char *t = strtok_r(buf, " \t\r\n", &save); t; t = strtok_r(nullptr, " \t\r\n", &save)) {
+        bool known = false;
+        for (const auto &k : kNames)
+            if (!strcmp(t, k.name)) {
+                gFakeGuitar.buttons |= k.bit;
+                known = true;
+            }
+        if (!known) {
+            fprintf(stderr, "rb3-app joypad: RB3_APP_FAKE_INSTRUMENT_INPUT: unknown button '%s'\n", t);
+            fflush(stderr);
+        }
+    }
+}
+
+const milo::CrkdGuitarState &CrkdGuitarOn(int pad) {
+    if (pad == 0 && !gCrkdGuitars[0].connected && FakeInstrument() == 1) return gFakeGuitar;
+    return gCrkdGuitars[pad];
+}
+} // namespace
+#endif
+#ifdef __linux__
+namespace {
+const milo::HxDrumState &HxDrumsOn(int pad) {
+    static milo::HxDrumState fake;
+    if (pad == 0 && !gHxDrums[0].connected && FakeInstrument() == 2) {
+        fake = milo::HxDrumState{};
+        fake.connected = true;
+        return fake;
+    }
+    return gHxDrums[pad];
+}
+} // namespace
+#endif
+
+#if defined(__APPLE__) || defined(__linux__)
+// The keyboard as its own player (lane rbx-kbd, 2026-12-12). In a window the
+// engine reads the keyboard as part of pad 0 (JoypadNativeSourceRead), and
+// until rbx-kbd that was rb3-app's keyboard too, so a CRKD guitar or drum kit
+// that took pad 0 (ReadCrkdGuitar / ReadHxDrums replace the pad's state) left
+// the keyboard with no pad at all: the owner's GPD session, guitar dongle
+// plugged in and guitar away, sat on splash_screen for 1,802 frames.
+//
+// Now the keyboard is a controller of its own, on the first pad no real
+// controller owns (a CRKD guitar, a drum kit, a GLFW gamepad on that
+// joystick, an RB3_APP_EXTRA_PADS script): pad 0 with nothing plugged in, pad 1
+// next to a guitar on pad 0. It stays on that pad until a controller claims
+// it, then moves to the next free one (a controller always wins; two sources
+// never share a pad). It does not move back down when a lower pad frees up:
+// its player would change seats mid-session. Like any controller it is
+// connected but not joined: Enter (A, green) or Space (Start) joins it through
+// the game's own overshell, as on a console.
+//
+// It reports as a guitar (XInput subtype 6, strat_xbox) whatever
+// RB3_APP_JOYPAD_KIND says about gamepads: RB3_APP_KEYBOARD_KIND takes the same
+// kinds, default guitar. The engine's map (platform/JoypadKeyMap.h) gives the
+// menu keys; on a gameplay screen a guitar keyboard adds the fret row and the
+// strum keys below, the Wii port's keys (../rb3 rb3_joypad_native.cpp and its
+// web build): frets 1-5 or A S D F G, strum J / K (and Up / Down, the D-pad).
+//
+// The keyboard is read HERE, before the engine's pad-0 read: GLFW sticky keys
+// keep a tap "pressed" until one read, so the first reader gets the taps. The
+// engine's read then holds only gamepad 0 (recomputed below, as the engine
+// maps it) and the keyboard's held keys, which are dropped. Ctrl+Q (the
+// engine's quit chord) closes the window.
+namespace {
+
+const struct KeyboardGuitarKey {
+    int key;
+    JoypadButton button;
+} kKeyboardGuitarKeys[] = {
+    {GLFW_KEY_1, kPad_Xbox_A},  {GLFW_KEY_A, kPad_Xbox_A},  // green
+    {GLFW_KEY_2, kPad_Xbox_B},  {GLFW_KEY_S, kPad_Xbox_B},  // red
+    {GLFW_KEY_3, kPad_Xbox_Y},  {GLFW_KEY_D, kPad_Xbox_Y},  // yellow
+    {GLFW_KEY_4, kPad_Xbox_X},  {GLFW_KEY_F, kPad_Xbox_X},  // blue
+    {GLFW_KEY_5, kPad_Xbox_LB}, {GLFW_KEY_G, kPad_Xbox_LB}, // orange
+    {GLFW_KEY_J, kPad_DUp},     {GLFW_KEY_K, kPad_DDown},   // strum up / down
+};
+
+BYTE KeyboardSubType() {
+    static const BYTE sub = [] {
+        const char *v = getenv("RB3_APP_KEYBOARD_KIND");
+        if (!v || !v[0]) return (BYTE)6;
+        BYTE k = KindToSubType(v);
+        if (k) return k;
+        fprintf(stderr, "rb3-app joypad: RB3_APP_KEYBOARD_KIND=%s is not " RB3_APP_KINDS "\n", v);
+        fflush(stderr);
+        _Exit(2);
+    }();
+    return sub;
+}
+
+struct KeySnapshot {
+    bool read[GLFW_KEY_LAST + 1];
+    bool down[GLFW_KEY_LAST + 1];
+};
+
+bool SnapshotKey(int key, void *ctx) { // each key read at most once per poll
+    KeySnapshot *s = (KeySnapshot *)ctx;
+    if (key < GLFW_KEY_SPACE || key > GLFW_KEY_LAST) return false;
+    if (!s->read[key]) {
+        s->read[key] = true;
+        s->down[key] = glfwGetKey(gNativeWindow, key) == GLFW_PRESS;
+    }
+    return s->down[key];
+}
+
+void QuitKey() { glfwSetWindowShouldClose(gNativeWindow, GLFW_TRUE); }
+
+// The keyboard pad's buttons this poll. Every guitar key is read on every poll,
+// so a tap in a menu does not linger as a sticky press into the song.
+unsigned ReadKeyboard() {
+    static GLFWwindow *sticky = nullptr;
+    if (sticky != gNativeWindow) {
+        glfwSetInputMode(gNativeWindow, GLFW_STICKY_KEYS, GLFW_TRUE);
+        sticky = gNativeWindow;
+    }
+    static KeySnapshot snap;
+    memset(&snap, 0, sizeof snap);
+    unsigned buttons = JoypadKeyboardButtons(SnapshotKey, &snap); // 0 under Ctrl/Alt/Super
+    static bool quitWasHeld = false;
+    const bool quit = JoypadKeyboardQuitChordHeld(SnapshotKey, &snap);
+    if (quit && !quitWasHeld) {
+        printf("rb3-app joypad: Ctrl+Q: quitting\n");
+        fflush(stdout);
+        QuitKey();
+    }
+    quitWasHeld = quit;
+    unsigned guitar = 0;
+    for (const auto &k : kKeyboardGuitarKeys)
+        if (SnapshotKey(k.key, &snap)) guitar |= 1u << k.button;
+    const bool hostChord = SnapshotKey(GLFW_KEY_LEFT_CONTROL, &snap) ||
+                           SnapshotKey(GLFW_KEY_RIGHT_CONTROL, &snap) ||
+                           SnapshotKey(GLFW_KEY_LEFT_ALT, &snap) ||
+                           SnapshotKey(GLFW_KEY_RIGHT_ALT, &snap) ||
+                           SnapshotKey(GLFW_KEY_LEFT_SUPER, &snap) ||
+                           SnapshotKey(GLFW_KEY_RIGHT_SUPER, &snap);
+    if (!guitar || hostChord) return buttons;
+    if (KeyboardSubType() != 6 || !TheUI || !TheUI->CurrentScreen()) return buttons;
+    const char *screen = TheUI->CurrentScreen()->Name();
+    if (strcmp(screen, "game_screen") && strcmp(screen, "practice_game_screen")) return buttons;
+    return buttons | guitar;
+}
+
+// A GLFW gamepad's buttons, as the engine's JoypadNativeSourceRead maps them
+// (milo-native-engine src/platform/JoypadNativeSource.cpp, "Windowed mode: GLFW
+// Gamepad", trigger threshold 0.3): needed for joystick 0 only, whose engine
+// read also carries the keyboard.
+unsigned GamepadButtons(int jid) {
+    GLFWgamepadstate g;
+    if (!glfwJoystickIsGamepad(jid) || !glfwGetGamepadState(jid, &g)) return 0;
+    static const struct { int glfw; JoypadButton button; } kMap[] = {
+        {GLFW_GAMEPAD_BUTTON_A, kPad_X},          {GLFW_GAMEPAD_BUTTON_B, kPad_Circle},
+        {GLFW_GAMEPAD_BUTTON_X, kPad_Square},     {GLFW_GAMEPAD_BUTTON_Y, kPad_Tri},
+        {GLFW_GAMEPAD_BUTTON_LEFT_BUMPER, kPad_L1}, {GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER, kPad_R1},
+        {GLFW_GAMEPAD_BUTTON_BACK, kPad_Select},  {GLFW_GAMEPAD_BUTTON_START, kPad_Start},
+        {GLFW_GAMEPAD_BUTTON_LEFT_THUMB, kPad_L3}, {GLFW_GAMEPAD_BUTTON_RIGHT_THUMB, kPad_R3},
+        {GLFW_GAMEPAD_BUTTON_DPAD_UP, kPad_DUp},  {GLFW_GAMEPAD_BUTTON_DPAD_DOWN, kPad_DDown},
+        {GLFW_GAMEPAD_BUTTON_DPAD_LEFT, kPad_DLeft}, {GLFW_GAMEPAD_BUTTON_DPAD_RIGHT, kPad_DRight},
+    };
+    unsigned buttons = 0;
+    for (const auto &m : kMap)
+        if (g.buttons[m.glfw]) buttons |= 1u << m.button;
+    if ((g.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER] + 1.0f) * 0.5f > 0.3f) buttons |= 1u << kPad_L2;
+    if ((g.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] + 1.0f) * 0.5f > 0.3f) buttons |= 1u << kPad_R2;
+    return buttons;
+}
+
+// Which pads a real controller owns this poll, and so where the keyboard goes.
+void ChooseKeyboardPad() {
+    bool owned[kNumJoypads];
+    for (int pad = 0; pad < kNumJoypads; pad++) {
+        owned[pad] = gExtra[pad].on || CrkdGuitarOn(pad).connected ||
+                     glfwJoystickIsGamepad(pad) == GLFW_TRUE;
+#ifdef __linux__
+        owned[pad] = owned[pad] || HxDrumsOn(pad).connected;
+#endif
+    }
+    int pad = gKeyboardPad;
+    if (pad < 0 || owned[pad]) {
+        pad = -1;
+        for (int p = 0; p < kNumJoypads && pad < 0; p++)
+            if (!owned[p]) pad = p;
+    }
+    if (pad == gKeyboardPad) return;
+    if (pad >= 0)
+        printf("rb3-app joypad: the keyboard is pad %d (XInput subtype %d)\n", pad,
+               (int)KeyboardSubType());
+    else
+        printf("rb3-app joypad: every pad has a controller: the keyboard has none\n");
+    fflush(stdout);
+    if (gKeyboardPad >= 0) JoypadInvalidateXinputCaps(gKeyboardPad);
+    if (pad >= 0) JoypadInvalidateXinputCaps(pad);
+    gKeyboardPad = pad;
+}
+} // namespace
+#endif
+
 void JoypadPoll() {
     int poll = JoypadNativeSourceAdvance(); // loads MILO_INPUT_SCRIPT at poll 0
 #if defined(__APPLE__) || defined(__linux__)
     if (gNativeWindow) gCrkdGuitars.Poll();
+    if (gNativeWindow && FakeInstrument() == 1) FakeGuitarRefresh();
 #endif
 #ifdef __linux__
     if (gNativeWindow) {
         bool taken[kNumJoypads];
         for (int pad = 0; pad < kNumJoypads; pad++)
-            taken[pad] = gCrkdGuitars[pad].connected || gExtra[pad].on;
+            taken[pad] = CrkdGuitarOn(pad).connected || gExtra[pad].on;
         gHxDrums.Poll(taken);
+    }
+#endif
+#if defined(__APPLE__) || defined(__linux__)
+    unsigned keyboard = 0;
+    if (gNativeWindow) {
+        ExtraPadsInit();
+        ChooseKeyboardPad();
+        keyboard = ReadKeyboard(); // before the engine's pad-0 read takes the taps
     }
 #endif
     for (int pad = 0; pad < kNumJoypads; pad++) {
         JoypadNativeSourceRead(pad, &gPad[pad]);
 #if defined(__APPLE__) || defined(__linux__)
-        ReadCrkdGuitar(pad, gCrkdGuitars[pad], gNativeWindow && !gExtra[pad].on, poll);
+        if (gNativeWindow && pad == 0) {
+            // The engine's pad 0 is gamepad 0 ORed with the keyboard: keep the
+            // gamepad (its sticks and triggers are its own when there is one).
+            if (glfwJoystickIsGamepad(0) == GLFW_TRUE) gPad[0].buttons = GamepadButtons(0);
+            else gPad[0] = JoypadNativePadState();
+        }
+        ReadCrkdGuitar(pad, CrkdGuitarOn(pad), gNativeWindow && !gExtra[pad].on, poll);
 #ifdef __linux__
-        ReadHxDrums(pad, gHxDrums[pad], gNativeWindow && !gExtra[pad].on && !gCrkdActive[pad]);
-        if (pad == 0 && gNativeWindow && !gCrkdActive[0] && !gDrumActive[0])
-            ReadKeyboardGuitar(gPad[0]);
-#else
-        if (pad == 0 && gNativeWindow && !gCrkdActive[0]) ReadKeyboardGuitar(gPad[0]);
+        ReadHxDrums(pad, HxDrumsOn(pad), gNativeWindow && !gExtra[pad].on && !gCrkdActive[pad]);
 #endif
+        if (gNativeWindow && pad == gKeyboardPad) { // a pad no controller owns
+            gPad[pad] = JoypadNativePadState();
+            gPad[pad].connected = true;
+            gPad[pad].buttons = keyboard;
+        }
 #endif
         if (gExtra[pad].on) { // RB3_APP_EXTRA_PADS: this pad is its own script's
             gPad[pad] = JoypadNativePadState();
@@ -442,9 +700,9 @@ void JoypadPoll() {
         gChart[pad] = 0;
         if (pad == 0 && gPad[0].connected && RB3AppChartPlayOn())
             gChart[0] = RB3AppChartPlayButtons(0, poll) & ~gPad[0].buttons;
-        if (gPad[pad].buttons && InputLogEnabled() && (pad == 0 || gExtra[pad].on))
-            printf("rb3-app joypad: poll %d pad %d scripted buttons 0x%x\n", poll, pad,
-                   gPad[pad].buttons);
+        if (gPad[pad].buttons && InputLogEnabled() && (pad == 0 || gExtra[pad].on || IsKeyboardPad(pad)))
+            printf("rb3-app joypad: poll %d pad %d %s buttons 0x%x\n", poll, pad,
+                   IsKeyboardPad(pad) ? "keyboard" : "scripted", gPad[pad].buttons);
         gPad[pad].buttons |= gChart[pad];
     }
     JoypadPollCommon();
@@ -461,7 +719,7 @@ void JoypadPoll() {
         // JoypadType, its joypad.dta controller and the button's action there.
         for (int pad = 0; pad < kNumJoypads; pad++) {
             unsigned scripted = gPad[pad].buttons & ~gChart[pad];
-            if (!scripted || !(pad == 0 || gExtra[pad].on)) continue;
+            if (!scripted || !(pad == 0 || gExtra[pad].on || IsKeyboardPad(pad))) continue;
             Symbol ct = JoypadControllerTypePadNum(pad);
             for (int b = 0; b < 32; b++)
                 if (scripted & (1u << b))
@@ -481,6 +739,7 @@ void JoypadTerminate() { JoypadTerminateCommon(); }
 // JoypadNativeSourceRead of the pad.
 namespace {
 BYTE PadSubType(); // below: the XInput subtype RB3_APP_JOYPAD_KIND gives pad 0
+BYTE SubTypeOf(int pad); // below: the subtype `pad` reports
 } // namespace
 
 void GetXinputSinceLastFrame(int pad, XINPUT_STATE *state, unsigned int *buttons) {
@@ -505,7 +764,7 @@ void GetXinputSinceLastFrame(int pad, XINPUT_STATE *state, unsigned int *buttons
     // (GuitarController::GetWhammyBar), so a stickless native guitar pad that left
     // RX at 0 held the whammy half down for the whole song (GetWhammyBar -0.5,
     // the sustain pitch bend at half travel, send_whammy -0.5).
-    if (!s.hasSticks && (gExtra[pad].on ? gExtra[pad].subtype : PadSubType()) == 6)
+    if (!s.hasSticks && SubTypeOf(pad) == 6)
         state->Gamepad.sThumbRX = -32768;
     // RB3_APP_CHARTPLAY_WHAMMY / _TILT (lane codawalk): the chart player's whammy
     // (sThumbRX) and tilt (sThumbRY) axes on pad 0.
@@ -530,7 +789,9 @@ int ReadSingleJoypad(int pad, unsigned int *buttons, char *lx, char *ly, char *r
 
 namespace {
 // RB3_APP_JOYPAD_KIND picks the XInput subtype a natively driven pad reports
-// (lane gemwalk, 2026-11-23). Unset or `gamepad`: a standard controller,
+// (lane gemwalk, 2026-11-23): the headless script's pad 0 and, in a window, a
+// GLFW gamepad (since lane rbx-kbd the keyboard is its own pad, whose kind is
+// RB3_APP_KEYBOARD_KIND, default guitar; see SubTypeOf). Unset or `gamepad`: a standard controller,
 // XINPUT_DEVSUBTYPE_GAMEPAD (1), which ReadSingleXinputJoypad reads as
 // kJoypadAnalog and the joypad config's `analog` entry maps to vocals.
 // `guitar`: XINPUT_DEVSUBTYPE_GUITAR (6) with Flags 0 and sThumbRX/LX 0, which
@@ -559,6 +820,33 @@ BYTE PadSubType() {
         _Exit(2);
     }();
     return sub;
+}
+
+// The XInput subtype `pad` reports: an RB3_APP_EXTRA_PADS pad its KIND, a CRKD
+// guitar 6, a drum kit 8, the keyboard RB3_APP_KEYBOARD_KIND (default guitar),
+// any other pad (a gamepad, the headless script) RB3_APP_JOYPAD_KIND.
+BYTE SubTypeOf(int pad) {
+    if (pad >= 0 && pad < kNumJoypads && gExtra[pad].on) return gExtra[pad].subtype;
+#if defined(__APPLE__) || defined(__linux__)
+    if (pad >= 0 && pad < kNumJoypads && gCrkdActive[pad]) return 6;
+#endif
+#ifdef __linux__
+    if (pad >= 0 && pad < kNumJoypads && gDrumActive[pad]) return 8;
+#endif
+#if defined(__APPLE__) || defined(__linux__)
+    if (IsKeyboardPad(pad)) return KeyboardSubType();
+#endif
+    return PadSubType();
+}
+
+// Whether the engine's sources drive `pad`. In a window the engine counts pad 0
+// as connected for its keyboard; here the keyboard is its own pad, so a window
+// pad is connected when it has a GLFW gamepad or is the keyboard's.
+bool NativeSourceConnected(int pad) {
+#if defined(__APPLE__) || defined(__linux__)
+    if (gNativeWindow) return IsKeyboardPad(pad) || glfwJoystickIsGamepad(pad) == GLFW_TRUE;
+#endif
+    return JoypadNativeSourceConnected(pad);
 }
 } // namespace
 
@@ -638,10 +926,10 @@ DWORD XInputGetCapabilities(DWORD pad, DWORD, XINPUT_CAPABILITIES *caps) {
 #else
     const bool drums = false;
 #endif
-    if (!extra && !guitar && !drums && !JoypadNativeSourceConnected((int)pad)) return 1167;
+    if (!extra && !guitar && !drums && !NativeSourceConnected((int)pad)) return 1167;
     memset(caps, 0, sizeof(*caps));
     caps->Type = 1;
-    caps->SubType = extra ? gExtra[pad].subtype : (guitar ? 6 : drums ? 8 : PadSubType());
+    caps->SubType = SubTypeOf((int)pad);
     // SetupHXDrums: sThumbRX >= 0x100 is an RB2-or-later kit (kJoypadXboxDrumsRb2,
     // velocities on LX/LY/RX/RY for red/yellow/blue/green).
     if (drums) caps->Gamepad.sThumbRX = 0x100;
@@ -695,4 +983,23 @@ DWORD XInputSetState(DWORD pad, XINPUT_VIBRATION *vib) {
         sLast[pad][1] = r;
     }
     return 0;
+}
+
+// Lane rbx-kbd: in a window, print the keyboard's keys once, and let Ctrl+Q
+// (the engine's quit chord, read in ReadKeyboard and by the engine) close the
+// window: the frame cap's "window closed" exit, rc 0. Before rbx-kbd rb3-app
+// registered no quit handler, so Ctrl+Q did nothing.
+void RB3AppKeyboardInit() {
+#if defined(__APPLE__) || defined(__linux__)
+    if (!gNativeWindow) return;
+    JoypadSetQuitKeyHandler(QuitKey);
+    printf("rb3-app keys: the keyboard is its own controller, on the first pad no controller "
+           "owns; press Enter or Space to join it\n");
+    JoypadPrintKeyMap("rb3-app keys (menus and play): ");
+    if (KeyboardSubType() == 6)
+        printf("rb3-app keys (a guitar, in a song): 1/A = green, 2/S = red, 3/D = yellow, "
+               "4/F = blue, 5/G = orange, J/Up = strum up, K/Down = strum down, "
+               "Tab = overdrive, Space = pause\n");
+    fflush(stdout);
+#endif
 }
