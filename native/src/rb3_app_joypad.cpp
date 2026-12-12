@@ -406,6 +406,55 @@ void JoypadInit() {
 
 void JoypadReset() { JoypadResetXboxPC(4); }
 
+#if defined(__APPLE__) || defined(__linux__)
+namespace {
+// RB3_APP_FAKE_INSTRUMENT=guitar|drums (lane rbx-kbd, test seam): pad 0 reads as
+// an idle CRKD guitar (its USB dongle plugged in, the guitar away: the owner's
+// GPD) or an idle Harmonix drum kit, when no real one is on pad 0. Window mode
+// only, as the real instruments are. Lets a real-window run on a box with no
+// instrument check what the keyboard does next to one; unset, nothing changes.
+int FakeInstrument() { // 0 none, 1 guitar, 2 drums
+    static const int kind = [] {
+        const char *v = getenv("RB3_APP_FAKE_INSTRUMENT");
+        if (!v || !v[0]) return 0;
+        int k = !strcmp(v, "guitar") ? 1 : !strcmp(v, "drums") ? 2 : -1;
+        if (k < 0) {
+            fprintf(stderr, "rb3-app joypad: RB3_APP_FAKE_INSTRUMENT=%s is not guitar or drums\n", v);
+            fflush(stderr);
+            _Exit(2);
+        }
+        fprintf(stderr, "rb3-app joypad: RB3_APP_FAKE_INSTRUMENT=%s: an idle %s on pad 0\n", v,
+                k == 1 ? "CRKD guitar" : "Harmonix drum kit");
+        return k;
+    }();
+    return kind;
+}
+
+const milo::CrkdGuitarState &CrkdGuitarOn(int pad) {
+    static milo::CrkdGuitarState fake;
+    if (pad == 0 && !gCrkdGuitars[0].connected && FakeInstrument() == 1) {
+        fake = milo::CrkdGuitarState{};
+        fake.connected = true;
+        return fake;
+    }
+    return gCrkdGuitars[pad];
+}
+} // namespace
+#endif
+#ifdef __linux__
+namespace {
+const milo::HxDrumState &HxDrumsOn(int pad) {
+    static milo::HxDrumState fake;
+    if (pad == 0 && !gHxDrums[0].connected && FakeInstrument() == 2) {
+        fake = milo::HxDrumState{};
+        fake.connected = true;
+        return fake;
+    }
+    return gHxDrums[pad];
+}
+} // namespace
+#endif
+
 void JoypadPoll() {
     int poll = JoypadNativeSourceAdvance(); // loads MILO_INPUT_SCRIPT at poll 0
 #if defined(__APPLE__) || defined(__linux__)
@@ -415,16 +464,16 @@ void JoypadPoll() {
     if (gNativeWindow) {
         bool taken[kNumJoypads];
         for (int pad = 0; pad < kNumJoypads; pad++)
-            taken[pad] = gCrkdGuitars[pad].connected || gExtra[pad].on;
+            taken[pad] = CrkdGuitarOn(pad).connected || gExtra[pad].on;
         gHxDrums.Poll(taken);
     }
 #endif
     for (int pad = 0; pad < kNumJoypads; pad++) {
         JoypadNativeSourceRead(pad, &gPad[pad]);
 #if defined(__APPLE__) || defined(__linux__)
-        ReadCrkdGuitar(pad, gCrkdGuitars[pad], gNativeWindow && !gExtra[pad].on, poll);
+        ReadCrkdGuitar(pad, CrkdGuitarOn(pad), gNativeWindow && !gExtra[pad].on, poll);
 #ifdef __linux__
-        ReadHxDrums(pad, gHxDrums[pad], gNativeWindow && !gExtra[pad].on && !gCrkdActive[pad]);
+        ReadHxDrums(pad, HxDrumsOn(pad), gNativeWindow && !gExtra[pad].on && !gCrkdActive[pad]);
         if (pad == 0 && gNativeWindow && !gCrkdActive[0] && !gDrumActive[0])
             ReadKeyboardGuitar(gPad[0]);
 #else
