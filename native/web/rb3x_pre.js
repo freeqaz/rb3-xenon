@@ -51,21 +51,21 @@
   // failures. opts.giveUpMs overrides the give-up time, opts.timeoutMs the per-attempt timeout.
   Module.rb3xFetchRetry = async function (what, attempt, opts) {
     opts = opts || {};
-    var t0 = 0, n = 0;
+    var t0 = 0, n = 0, all = 0;
     for (;;) {
       var ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
       var to = ac ? setTimeout(function () { ac.abort(); }, opts.timeoutMs || 30000) : 0;
       try {
         var r = await attempt(ac ? ac.signal : undefined);
         clearTimeout(to);
-        if (t0) { net.retrying--; net.recovered++; console.warn('[rb3x-net] ' + what + ' recovered after ' + n + ' failed attempt(s), ' + Math.round(performance.now() - t0) + ' ms'); notify(); }
+        if (t0) { net.retrying--; net.recovered++; console.warn('[rb3x-net] ' + what + ' recovered after ' + all + ' failed attempt(s)'); notify(); }
         return r;
       } catch (e) {
         clearTimeout(to);
         var st = e && e.status, msg = (e && e.name === 'AbortError') ? 'no answer in ' + ((opts.timeoutMs || 30000) / 1000) + ' s' : String((e && e.message) || e);
         var transient = !st || st >= 500 || st === 408 || st === 429;
         if (!t0) { t0 = performance.now(); net.retrying++; net.failures++; }
-        n++; net.attempts++; net.lastErr = msg; net.lastWhat = what; notify();
+        n++; all++; net.attempts++; net.lastErr = msg; net.lastWhat = what; notify();
         if (n <= 3 || (n & (n - 1)) === 0) console.warn('[rb3x-net] ' + what + ': ' + msg + (transient ? ' (attempt ' + n + ', retrying)' : ''));
         if (!transient || performance.now() - t0 > (opts.giveUpMs || giveUpMs())) {
           await waitForRetry(what, transient ? msg + ' (no answer for ' + Math.round((performance.now() - t0) / 1000) + ' s)' : msg);
