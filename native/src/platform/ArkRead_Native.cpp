@@ -162,7 +162,7 @@ namespace {
                     char cwd[512];
                     if (getcwd(cwd, sizeof(cwd))) abs = std::string(cwd) + "/" + abs;
                 }
-                gArkUrls[i] = "/data" + abs;
+                gArkUrls[i] = "data" + abs; // relative to the page, so the app can sit under a sub-path
                 MILO_LOG("NativeArkRead: ark part %d '%s' is remote: %s\n", i,
                          fullPath.c_str(), gArkUrls[i].c_str());
             }

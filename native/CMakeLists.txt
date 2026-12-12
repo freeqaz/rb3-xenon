@@ -3047,6 +3047,17 @@ if(RB3X_BUILD_ENGINE)
             -lidbfs.js  # /content (saves) persists in IndexedDB
             -sEXPORTED_RUNTIME_METHODS=[\"ccall\",\"cwrap\",\"FS\",\"ENV\",\"addRunDependency\",\"removeRunDependency\"])
         set_property(TARGET rb3-app APPEND PROPERTY LINK_DEPENDS "${CMAKE_SOURCE_DIR}/web/rb3x_pre.js")
+        # RB3X_WEB_RELEASE: the served build (scripts/web/build.sh --release), as
+        # rb3's RB3_WEB_RELEASE: no DWARF (-g0; the name section stays, so a CPU
+        # profile and a CDP stack still show real frames), no JS ASSERTIONS and no
+        # stack-overflow instrumentation. The engine helper's -g2/-sASSERTIONS=1/
+        # -sSTACK_OVERFLOW_CHECK=2 come earlier on the link line; the last wins.
+        # Link-only: the objects are the same as the debug build's (both -O3).
+        option(RB3X_WEB_RELEASE "rb3-app web: release link (-g0, no ASSERTIONS)" OFF)
+        if(RB3X_WEB_RELEASE)
+            target_link_options(rb3-app PRIVATE -g0 --profiling-funcs
+                -sASSERTIONS=0 -sSTACK_OVERFLOW_CHECK=0)
+        endif()
         foreach(_g IN LISTS _rb3_app_wrap_syms)
             target_link_options(rb3-app PRIVATE -Wl,--wrap=${_g})
         endforeach()

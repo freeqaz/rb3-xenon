@@ -83,6 +83,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_file(os.path.join(HERE, 'rb3x_pre.js'))
         if path == '/audio-worklet.js':  # the engine loads it relative to the page
             return self.send_file(os.path.join(BUILD, 'audio-worklet.js'))
+        for pre in ('/release/', '/debug/'):  # index.html asks release/ or debug/
+            if path.startswith(pre):
+                # --build native/web/build (scripts/web/build.sh's deploy dir) has
+                # release/ and debug/; a bare emcc build dir serves both names.
+                sub = pre.strip('/')
+                rest = path[len(pre):]
+                path = '/build/' + (sub + '/' + rest if os.path.isdir(os.path.join(BUILD, sub)) else rest)
+                break
         if path.startswith('/build/'):
             p = safe_join(BUILD, path[len('/build/'):])
             return self.send_file(p) if p else self.send_bytes(403, b'no', 'text/plain')

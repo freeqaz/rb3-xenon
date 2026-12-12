@@ -48,7 +48,7 @@
     addRunDependency('rb3x-data');
     var t0 = performance.now();
     (async function () {
-      var man = await (await fetch('/api/manifest', { cache: 'no-store' })).json();
+      var man = await (await fetch('api/manifest', { cache: 'no-store' })).json();
       var nFetched = 0, nBytes = 0, nRemote = 0, jobs = [];
       // Saves: RB3_CONTENT_DIR=/content (xdk_shims.cpp's host content store)
       // is an IDBFS mount, loaded from IndexedDB before main and written back
@@ -80,7 +80,7 @@
             FS.writeFile(path, new Uint8Array(0));
             nRemote++;
           } else {
-            jobs.push(fetch('/data/' + mount + '/' + rel, { cache: 'no-store' }).then(function (r) {
+            jobs.push(fetch('data/' + mount + '/' + rel, { cache: 'no-store' }).then(function (r) {
               if (!r.ok) throw new Error(path + ' HTTP ' + r.status);
               return r.arrayBuffer();
             }).then(function (ab) {
@@ -97,4 +97,44 @@
       console.error('[rb3x-pre] data staging FAILED: ' + e);
     }).finally(function () { removeRunDependency('rb3x-data'); });
   });
+})();
+
+// Output level tap (lane rbx-web3, diagnostic only, changes nothing audible):
+// every node connected to an AudioContext's destination is also connected to
+// one AnalyserNode, sampled every 100 ms, so a driver can read whether the
+// samples reaching the speakers are non-silent instead of assuming it.
+// window.rb3xAudioLevel() -> {state, ctxTime, rms, peak, windows, loudWindows, maxRms}.
+(function () {
+  if (typeof AudioNode === 'undefined' || typeof AudioDestinationNode === 'undefined') return;
+  var orig = AudioNode.prototype.connect;
+  var tap = null, ctxRef = null, stats = { windows: 0, loudWindows: 0, maxRms: 0, rms: 0, peak: 0 };
+  AudioNode.prototype.connect = function (dest) {
+    var r = orig.apply(this, arguments);
+    try {
+      if (dest instanceof AudioDestinationNode && this.context) {
+        if (!tap) {
+          ctxRef = this.context;
+          tap = ctxRef.createAnalyser();
+          tap.fftSize = 2048;
+          var buf = new Float32Array(tap.fftSize);
+          setInterval(function () {
+            if (ctxRef.state !== 'running') return;
+            tap.getFloatTimeDomainData(buf);
+            var s = 0, pk = 0;
+            for (var i = 0; i < buf.length; i++) { var v = buf[i]; s += v * v; if (v < 0) v = -v; if (v > pk) pk = v; }
+            stats.rms = Math.sqrt(s / buf.length); stats.peak = pk; stats.windows++;
+            if (stats.rms > 1e-4) stats.loudWindows++;
+            if (stats.rms > stats.maxRms) stats.maxRms = stats.rms;
+          }, 100);
+        }
+        if (this.context === ctxRef) orig.call(this, tap);
+      }
+    } catch (e) { console.warn('[rb3x-pre] audio tap: ' + e); }
+    return r;
+  };
+  window.rb3xAudioLevel = function () {
+    if (!tap) return null;
+    return { state: ctxRef.state, ctxTime: ctxRef.currentTime, rms: stats.rms, peak: stats.peak,
+             windows: stats.windows, loudWindows: stats.loudWindows, maxRms: stats.maxRms };
+  };
 })();
