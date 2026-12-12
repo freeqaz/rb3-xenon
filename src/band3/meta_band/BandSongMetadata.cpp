@@ -492,7 +492,7 @@ DECOMP_FORCEFUNC(BandSongMetadata, BandSongMetadata, HasKeys())
 
 #pragma push
 #pragma force_active on
-inline bool BandSongMetadata::HasKeys() const {
+CPP_INLINE bool BandSongMetadata::HasKeys() const {
     static Symbol keys("keys");
     static Symbol real_keys("real_keys");
     return HasPart(keys, false) || HasPart(real_keys, false);

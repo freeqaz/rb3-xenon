@@ -66,6 +66,8 @@ public:
     /** True when the audio output has consumed all buffered data.
      *  Used by Poll() to pace mDoneBufferCounter after mEndData. */
     virtual bool IsOutputDrained() const { return true; }
+    /** Bytes ConsumeData may write now (StreamReceiverNative's ring room; web stems). */
+    virtual int AvailableWriteBytes() const { return kStreamRcvrBufSize - mRingFreeSpace; }
 #endif
 
     MEM_OVERLOAD(StreamReceiver, 0x23);

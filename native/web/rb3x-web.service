@@ -1,0 +1,33 @@
+# rb3x-web — the rb3-xenon Emscripten/WebGPU build (rb3-app) and its game data,
+# served by native/web/server.py on LOOPBACK 127.0.0.1:8424, to be fronted by
+# nginx at https://home.freeqaz.com/rb3/xenon/ (rb3-xenon.nginx.conf, which
+# carries the client allowlist; server.py also refuses proxied clients outside
+# loopback + tailnet). WebGPU needs a secure context, hence the HTTPS mount.
+#
+# The game data (disc tree ~5.9 GB + TU5) is copyrighted: loopback bind only
+# (server.py refuses anything else), reachable only through the allowlisted
+# nginx location. No auth by design.
+#
+# Install (coordinator; linger is on):
+#   cp native/web/rb3x-web.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now rb3x-web
+# The server reads native/web/build/ per request, so a rebuild
+# (scripts/web/build.sh --release) needs no restart.
+
+[Unit]
+Description=rb3x-web — rb3-xenon web build + game data (127.0.0.1:8424, proxied at /rb3/xenon)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/free/code/milohax/rb3-xenon
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
+Environment=RB3X_SERVER_QUIET=1
+ExecStart=/usr/bin/python3 native/web/server.py --bind 127.0.0.1 --port 8424 --build native/web/build --disc /home/free/code/milohax/rb3/orig-assets/xbox-zip --tu /home/free/code/milohax/rb3-xenon/orig/45410914/tu5-package
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
