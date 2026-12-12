@@ -140,7 +140,9 @@ void StandardStream::Stop() {
 #ifdef HX_NATIVE
         // The fallback detector compares the device position with the time
         // spent PLAYING, so its clock stops with mTimer (see UpdateTime).
-        if (mWallClock.Running())
+        // Once the fallback has latched the detector is unused; leaving it
+        // alone then also keeps a deterministic walk's clock reads unchanged.
+        if (!mUseTimerFallback && mWallClock.Running())
             mWallClock.Stop();
 #endif
     }
