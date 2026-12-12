@@ -115,7 +115,7 @@ public:
     struct NativeClockProbe {
         float time, raw, timer, wallMs, startMs;
         int state;
-        bool timerRunning, fallback, wallStarted, wallRunning;
+        bool timerRunning, fallback, wallRunning;
     };
     void ProbeClocks(NativeClockProbe &p) {
         p.time = GetTime();
@@ -128,7 +128,6 @@ public:
         p.startMs = mStartMs;
         p.state = mState;
         p.fallback = mUseTimerFallback;
-        p.wallStarted = mWallClockStarted;
     }
 #endif
 
@@ -198,8 +197,9 @@ protected:
     static bool unk158;
 #ifdef HX_NATIVE
     bool mUseTimerFallback = false; // true when audio output is too slow (headless mode)
-    Timer mWallClock; // independent wall-clock timer for detecting audio lag
-    bool mWallClockStarted = false;
+    // Time spent playing since the last Init, for detecting audio lag: runs
+    // only while kPlaying (UpdateTime starts it, Stop stops it, Init resets it).
+    Timer mWallClock;
 #endif
 #ifdef HX_WEB
     String mDebugTag;
