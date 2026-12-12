@@ -14,13 +14,18 @@ Mounts (defaults are where the native rb3-app reads them on the owner's box):
   tu5  = --tu   (the TU5 package, gen/patch_xbox.hdr + patch_xbox_0.ark)
 
 The game data is copyrighted: this server refuses to bind anything but a
-loopback address.
+loopback address. Behind a reverse proxy (nginx at /rb3/xenon/: rb3x-web.service and
+rb3-xenon.nginx.conf next to this file) every peer is loopback, so a request that carries the
+proxy's X-Real-IP (or X-Forwarded-For) is also checked against --allow
+(default: loopback + the tailnet 100.64.0.0/10) and refused with 403 otherwise.
+Every URL the page and the wasm use is relative, so it runs under a sub-path.
 """
 import argparse, http.server, ipaddress, json, os, re, socketserver, sys, urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOUNTS = {}
 BUILD = None
+ALLOW = []  # networks a proxied client (X-Real-IP / X-Forwarded-For) must be in
 TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.wasm': 'application/wasm',
          '.json': 'application/json', '.png': 'image/png', '.map': 'application/json'}
 
@@ -73,7 +78,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def client_allowed(self):
+        # The bind is loopback-only, so the TCP peer is this box. A proxy in
+        # front (nginx) names the real client; refuse anyone outside ALLOW.
+        fwd = self.headers.get('X-Real-IP') or self.headers.get('X-Forwarded-For')
+        if not fwd:
+            return True
+        try:
+            ip = ipaddress.ip_address(fwd.split(',')[0].strip())
+        except ValueError:
+            return False
+        return any(ip in net for net in ALLOW)
+
     def do_GET(self):
+        if not self.client_allowed():
+            return self.send_bytes(403, b'forbidden', 'text/plain')
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
         if path == '/api/manifest':
             return self.send_bytes(200, json.dumps(manifest()).encode(), 'application/json')
@@ -93,19 +112,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 break
         if path.startswith('/build/'):
             p = safe_join(BUILD, path[len('/build/'):])
-            return self.send_file(p) if p else self.send_bytes(403, b'no', 'text/plain')
+            return self.send_file(p, precompressed=True) if p else self.send_bytes(403, b'no', 'text/plain')
         m = re.match(r'^/data/([^/]+)/(.+)$', path)
         if m and m.group(1) in MOUNTS:
             p = safe_join(MOUNTS[m.group(1)], m.group(2))
             return self.send_file(p) if p else self.send_bytes(403, b'no', 'text/plain')
         self.send_bytes(404, b'not found', 'text/plain')
 
-    def send_file(self, p):
+    def send_file(self, p, precompressed=False):
         if not p or not os.path.isfile(p):
             return self.send_bytes(404, b'not found', 'text/plain')
-        size = os.path.getsize(p)
         ctype = TYPES.get(os.path.splitext(p)[1], 'application/octet-stream')
         rng = self.headers.get('Range')
+        encoding = None
+        if precompressed and not rng:
+            # scripts/web/build.sh deploys .br/.gz next to rb3-app.{js,wasm}
+            # (10 MB wasm -> 2.3 MB br): worth it off loopback.
+            accept = self.headers.get('Accept-Encoding', '')
+            for enc, ext in (('br', '.br'), ('gzip', '.gz')):
+                if enc in accept and os.path.isfile(p + ext):
+                    p, encoding = p + ext, enc
+                    break
+        size = os.path.getsize(p)
         start, end, code = 0, size - 1, 200
         if rng:
             m = re.match(r'bytes=(\d*)-(\d*)$', rng.strip())
@@ -130,6 +158,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(n))
         self.send_header('Accept-Ranges', 'bytes')
         self.send_header('Cache-Control', 'no-store')
+        if encoding:
+            self.send_header('Content-Encoding', encoding)
+            self.send_header('Vary', 'Accept-Encoding')
         if code == 206:
             self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, size))
         self.end_headers()
@@ -159,14 +190,18 @@ def main():
     ap.add_argument('--build', default=os.path.join(HERE, '..', 'build-web'))
     ap.add_argument('--disc', default='/home/free/code/milohax/rb3/orig-assets/xbox-zip')
     ap.add_argument('--tu', default='/home/free/code/milohax/rb3-xenon/orig/45410914/tu5-package')
+    ap.add_argument('--allow', default='127.0.0.0/8,::1/128,100.64.0.0/10',
+                    help='comma-separated networks a proxied client may come from (default loopback + tailnet)')
     a = ap.parse_args()
+    ALLOW[:] = [ipaddress.ip_network(n.strip()) for n in a.allow.split(',') if n.strip()]
     if not ipaddress.ip_address(a.bind).is_loopback:
         sys.exit('refusing to bind %s: the game data may only be served on loopback' % a.bind)
     BUILD = os.path.realpath(a.build)
     MOUNTS['disc'] = os.path.realpath(a.disc)
     if a.tu and a.tu != 'none':
         MOUNTS['tu5'] = os.path.realpath(a.tu)
-    print('rb3x web server on http://%s:%d/ build=%s mounts=%s' % (a.bind, a.port, BUILD, MOUNTS), flush=True)
+    print('rb3x web server on http://%s:%d/ build=%s mounts=%s allow=%s' %
+          (a.bind, a.port, BUILD, MOUNTS, ','.join(map(str, ALLOW))), flush=True)
     Server((a.bind, a.port), Handler).serve_forever()
 
 
