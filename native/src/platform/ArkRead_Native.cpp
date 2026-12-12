@@ -57,15 +57,17 @@
 // block a frame on every new MiB: the read suspends main, PumpAudio is not
 // called while it waits, and the audio ring drains (the song clock lost up to
 // ~10% in such windows). After each read the next RB3_WEB_ARK_READAHEAD chunks
-// (default 2; 0 = off) are fetched without awaiting; a later read of a chunk
+// (default 0 = off) are fetched without awaiting; a later read of a chunk
 // already in flight awaits that request instead of issuing a second one.
+// OPT-IN: over three song walks the song clock read 0.9907 and 0.9750 with 2
+// chunks vs 0.9762 without, i.e. no established gain, for ~60% more bytes.
 // (2) A read that waited >= 40 ms logs one `rb3xArkFetch: slow read` line.
 EM_ASYNC_JS(int, rb3xArkFetch, (const char *urlC, double offset, int length, void *dst), {
     var url = UTF8ToString(urlC);
     var C = 1 << 20, MAXCHUNKS = 96;
     var st = Module.__rb3xArk || (Module.__rb3xArk = { lru: new Map(), pend: new Map(), reqs: 0, bytes: 0, waits: 0, waitMs: 0, ra: 0, raHits: 0 });
     if (st.raN === undefined) {
-        var v = (typeof ENV !== 'undefined' && ENV['RB3_WEB_ARK_READAHEAD'] !== undefined) ? ENV['RB3_WEB_ARK_READAHEAD'] : '2';
+        var v = (typeof ENV !== 'undefined' && ENV['RB3_WEB_ARK_READAHEAD'] !== undefined) ? ENV['RB3_WEB_ARK_READAHEAD'] : '0';
         st.raN = Math.max(0, parseInt(v, 10) || 0);
     }
     var c0 = Math.floor(offset / C), c1 = Math.floor((offset + length - 1) / C);
