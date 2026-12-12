@@ -96,7 +96,7 @@ build_one() {
 [ "$BUILD_RELEASE" = 1 ] && build_one release
 [ "$BUILD_DEBUG" = 1 ] && build_one debug
 
-cp "$NATIVE_DIR/web/index.html" "$DEPLOY_DIR/" # rb3x_pre.js is linked into rb3-app.js (--pre-js)
+cp "$NATIVE_DIR/web/index.html" "$NATIVE_DIR/web/guitar-webusb.js" "$DEPLOY_DIR/" # rb3x_pre.js is linked into rb3-app.js (--pre-js)
 cp "$BDIR/audio-worklet.js" "$DEPLOY_DIR/"
 echo
 echo "Deployed to $DEPLOY_DIR"
