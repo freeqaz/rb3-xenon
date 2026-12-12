@@ -1173,7 +1173,8 @@ if(RB3X_BUILD_ENGINE)
         ${CMAKE_SOURCE_DIR}/src        # native shims + stl/ STLport-shape shims
         ${REPO_ROOT}/src
         ${REPO_ROOT}/src/system)
-    if(APPLE)
+    # compat/darwin/hash_map is a libc++ shim; emscripten's STL is libc++ too.
+    if(APPLE OR EMSCRIPTEN)
         list(APPEND MILO_ENGINE_DECOMP_INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/src/compat/darwin)
     endif()
 

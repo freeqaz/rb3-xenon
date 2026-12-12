@@ -613,7 +613,12 @@ Synth *CreateNativeSynth() { return new Rb3AppNativeSynth(); } // ring: native-r
 #include "os/File.h"
 #include "os/System.h"
 #include "obj/Task.h"
+#ifdef __EMSCRIPTEN__
+// rb3x-web: the browser decodes movies (the engine's WebMovieImpl); no FFmpeg.
+#include "platform/WebMovieImpl.h"
+#else
 #include "platform/FFmpegMovieImpl.h"
+#endif
 #include "platform/TexGpu.h"
 #include "rndobj/Mat.h"
 #include "rndobj/Rnd.h"
@@ -681,6 +686,7 @@ bool Rb3AppMovieDeterministic() { // ring: native-real
 }
 } // namespace
 
+#ifndef __EMSCRIPTEN__
 class Rb3AppMovieImpl : public FFmpegMovieImpl { // ring-class: Rb3AppMovieImpl native-real
 public:
     Rb3AppMovieImpl()
@@ -970,6 +976,18 @@ class Rb3AppMovieSys : public MovieSys { // ring-class: Rb3AppMovieSys native-re
 public:
     virtual MovieImpl *CreateMovieImpl() { return new Rb3AppMovieImpl(); }
 };
+#else // __EMSCRIPTEN__
+bool Rb3AppMoviesPlay() { return !Rb3AppMoviesOff(); } // ring: native-real
+bool Rb3AppMovieOpenedFromPreload(MovieImpl *) { return false; } // ring: native-real
+const char *Rb3AppMoviePreload(MovieImpl *, int *len) { // ring: native-real
+    *len = 0;
+    return nullptr;
+}
+class Rb3AppMovieSys : public MovieSys { // ring-class: Rb3AppMovieSys native-real
+public:
+    virtual MovieImpl *CreateMovieImpl() { return new WebMovieImpl(); }
+};
+#endif // __EMSCRIPTEN__
 Rb3AppMovieSys gRb3AppMovieSys RB3_ASM_LABEL("gBinkMovieSys"); // ring: native-real
 
 // Retail: BeatMatchInit (declared in beatmatch/BeatMatch.h) has no decompiled
