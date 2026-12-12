@@ -53,38 +53,84 @@
 // takes a `long` offset, 32-bit on wasm32 (the largest part, main_xbox_8.ark,
 // is 1.97 GB, just under that; a Deluxe or DLC ark need not be). Bytes are cached JS-side in 1 MiB chunks (LRU, 96 MiB): the
 // engine reads many small pieces of the same region (hdr walks, milo blocks).
+// rb3x-web slice 4: (1) READAHEAD. A sequential stream (the song's mogg) used to
+// block a frame on every new MiB: the read suspends main, PumpAudio is not
+// called while it waits, and the audio ring drains (the song clock lost up to
+// ~10% in such windows). After each read the next RB3_WEB_ARK_READAHEAD chunks
+// (default 2; 0 = off) are fetched without awaiting; a later read of a chunk
+// already in flight awaits that request instead of issuing a second one.
+// (2) A read that waited >= 40 ms logs one `rb3xArkFetch: slow read` line.
 EM_ASYNC_JS(int, rb3xArkFetch, (const char *urlC, double offset, int length, void *dst), {
     var url = UTF8ToString(urlC);
     var C = 1 << 20, MAXCHUNKS = 96;
-    var st = Module.__rb3xArk || (Module.__rb3xArk = { lru: new Map(), reqs: 0, bytes: 0 });
+    var st = Module.__rb3xArk || (Module.__rb3xArk = { lru: new Map(), pend: new Map(), reqs: 0, bytes: 0, waits: 0, waitMs: 0, ra: 0, raHits: 0 });
+    if (st.raN === undefined) {
+        var v = (typeof ENV !== 'undefined' && ENV['RB3_WEB_ARK_READAHEAD'] !== undefined) ? ENV['RB3_WEB_ARK_READAHEAD'] : '2';
+        st.raN = Math.max(0, parseInt(v, 10) || 0);
+    }
     var c0 = Math.floor(offset / C), c1 = Math.floor((offset + length - 1) / C);
     var key = function (c) { return url + '#' + c; };
+    var put = function (k, piece) {
+        st.lru.set(k, piece);
+        while (st.lru.size > MAXCHUNKS) st.lru.delete(st.lru.keys().next().value);
+    };
+    // One Range request for chunks [a, b]; resolves to the bytes, fills the LRU.
+    var fetchRun = function (a, b) {
+        var from = a * C, to = (b + 1) * C - 1;
+        return fetch(url, { headers: { Range: 'bytes=' + from + '-' + to } }).then(function (r) {
+            if (r.status !== 206 && r.status !== 200) throw new Error('HTTP ' + r.status);
+            return r.arrayBuffer().then(function (ab) {
+                var buf = new Uint8Array(ab);
+                if (r.status === 200) buf = buf.subarray(from, to + 1);
+                st.reqs++; st.bytes += buf.length;
+                for (var k = a; k <= b; k++) put(key(k), buf.subarray((k - a) * C, Math.min(buf.length, (k - a + 1) * C)));
+                return buf;
+            });
+        });
+    };
+    var startRun = function (a, b) {
+        var p = fetchRun(a, b), mine = [];
+        for (var k = a; k <= b; k++) {
+            (function (kk) {
+                var pk = p.then(function (buf) { return buf.subarray((kk - a) * C, Math.min(buf.length, (kk - a + 1) * C)); });
+                pk.catch(function () {});
+                st.pend.set(key(kk), pk);
+                mine.push(pk);
+                pk.finally(function () { if (st.pend.get(key(kk)) === pk) st.pend.delete(key(kk)); }).catch(function () {});
+            })(k);
+        }
+        return mine; // per-chunk promises; the pend entries can be gone by the time a caller looks
+    };
+    var t0 = performance.now(), fetched = 0;
     var have = {};
     for (var c = c0; c <= c1; c++) {
         var b = st.lru.get(key(c));
         if (b) { st.lru.delete(key(c)); st.lru.set(key(c), b); have[c] = b; }
     }
     var c = c0;
-    while (c <= c1) {
-        if (have[c]) { c++; continue; }
-        var e = c;
-        while (e + 1 <= c1 && !have[e + 1]) e++;
-        var from = c * C, to = (e + 1) * C - 1;
-        var buf;
-        try {
-            var r = await fetch(url, { headers: { Range: 'bytes=' + from + '-' + to } });
-            if (r.status !== 206 && r.status !== 200) { console.error('rb3xArkFetch: HTTP ' + r.status + ' ' + url); return -1; }
-            buf = new Uint8Array(await r.arrayBuffer());
-            if (r.status === 200) buf = buf.subarray(from, to + 1);
-        } catch (err) { console.error('rb3xArkFetch: ' + err + ' ' + url); return -1; }
-        st.reqs++; st.bytes += buf.length;
-        for (var k = c; k <= e; k++) {
-            var piece = buf.subarray((k - c) * C, Math.min(buf.length, (k - c + 1) * C));
-            have[k] = piece;
-            st.lru.set(key(k), piece);
-            while (st.lru.size > MAXCHUNKS) st.lru.delete(st.lru.keys().next().value);
+    try {
+        while (c <= c1) {
+            if (have[c]) { c++; continue; }
+            var pk = st.pend.get(key(c));
+            if (pk) { have[c] = await pk; st.raHits++; c++; continue; }
+            var e = c;
+            while (e + 1 <= c1 && !have[e + 1] && !st.pend.has(key(e + 1))) e++;
+            var ps = startRun(c, e);
+            for (var k = c; k <= e; k++) have[k] = await ps[k - c];
+            fetched += e - c + 1;
+            c = e + 1;
         }
-        c = e + 1;
+    } catch (err) { console.error('rb3xArkFetch: ' + err + ' ' + url); return -1; }
+    var waited = performance.now() - t0;
+    if (waited >= 1) { st.waits++; st.waitMs += waited; }
+    if (waited >= 40) console.warn('rb3xArkFetch: slow read ' + waited.toFixed(1) + ' ms ' + url.split('/').pop() + ' @' + offset + ' +' + length + ' (' + fetched + ' chunk(s) fetched, ' + (c1 - c0 + 1) + ' spanned)');
+    if (st.raN > 0) {
+        var a = -1;
+        for (var k = c1 + 1; k <= c1 + st.raN + 1; k++) {
+            var need = k <= c1 + st.raN && !st.lru.has(key(k)) && !st.pend.has(key(k));
+            if (need && a < 0) a = k;
+            if (!need && a >= 0) { st.ra += k - a; startRun(a, k - 1); a = -1; }
+        }
     }
     var out = 0;
     for (var c = c0; c <= c1; c++) {

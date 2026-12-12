@@ -237,13 +237,23 @@ struct WebPhaseTimers {
     }
     void BeforeYield(double now) {
         if (!on) return;
+        double w = frameStart > 0 ? now - frameStart : 0;
         if (frameStart > 0) {
-            double w = now - frameStart;
             workMs += w;
             if (w > workMax) workMax = w;
             frames++;
         }
+        std::vector<double> before(accum);
         SampleTimers();
+        if (w >= 100.0 && before.size() == accum.size()) { // a long frame: where did it go (AutoTimer deltas of this frame only)
+            char buf[1024];
+            int n = snprintf(buf, sizeof buf, "rb3x-timers: long frame %.1f ms |", w);
+            for (size_t i = 0; i < accum.size() && n < (int)sizeof buf - 64; i++) {
+                double d = accum[i] - (i < before.size() ? before[i] : 0);
+                if (d >= 1.0) n += snprintf(buf + n, sizeof buf - n, " %s=%.1f", last[i].first->Name().Str(), d);
+            }
+            puts(buf);
+        }
     }
     void AfterYield(double before, double now) {
         if (!on) return;
