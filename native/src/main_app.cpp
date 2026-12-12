@@ -32,6 +32,14 @@
 // Setting a cap to zero disables it.
 // No teardown runs (_exit), as at the construct-only exit: ~App is not reached
 // in retail either.
+// Game defaults rb3-app sets differently from a retail first boot:
+//   RB3_APP_BREAKNECK=0  Breakneck Speed (mod_doublespeed, 1.5x track speed)
+//                        as on a retail console: off at every boot (retail TU5
+//                        saves the modifier but never restores it). Default: it
+//                        starts ON for a fresh save (TU5: no stored global
+//                        options; Deluxe: no dx_settings.dta) and the stored
+//                        choice is restored at boot, so turning it off sticks
+//                        (rb3_app_native_glue.cpp Rb3AppApplyBreakneckDefault).
 // A gate that checks state after an init step (rb3_app_gates.cpp) and finds it
 // wrong prints `[FAIL]`, then `RESULT: GATE FAILED (<what>)`, rc 7.
 #include <cstdio>
@@ -89,6 +97,7 @@
 extern GLFWwindow *gNativeWindow;
 
 void rb3_app_check_ui_sink(); // rb3_app_gates.cpp
+void Rb3AppApplyBreakneckDeluxeDefault(); // rb3_app_native_glue.cpp
 void rb3_app_check_tex_movie(); // rb3_app_gates.cpp
 void rb3_app_check_net_cache_offline(); // rb3_app_gates.cpp
 void rb3_app_check_tex_gpu_cleanup(); // rb3_app_gates.cpp
@@ -652,6 +661,7 @@ int main(int argc, char **argv) {
     SetGameGlyphAtlasesKeepRGB(true);
     App *app = new App(appArgc, appArgv);
     rb3_app_gate("App::App.complete");
+    Rb3AppApplyBreakneckDeluxeDefault(); // rb3_app_native_glue.cpp (Deluxe: track speeds x1.5)
     if (gNativeWindow) glfwSetWindowTitle(gNativeWindow, "Rock Band 3 (Xbox 360)");
     const char *co = getenv("RB3_APP_CONSTRUCT_ONLY");
     const char *run = getenv("RB3_APP_RUN");

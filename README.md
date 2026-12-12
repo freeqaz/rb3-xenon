@@ -237,6 +237,11 @@ sets this by default). Press Space for Start, Enter to confirm, and use the
 arrow keys in menus. In a song, hold 1–5 for green through orange, strum with
 J or K, and use Tab for overdrive.
 
+A fresh save starts with Breakneck Speed (1.5x track speed) on. Turn it
+off in the game's modifiers (TU5) or set the track speeds back to 100%
+(RB3 Deluxe); the game saves that choice and keeps it on the next launch.
+Set `RB3_APP_BREAKNECK=0` for the console behaviour: off at every launch.
+
 Run `tools/playtest-macos.sh` for a complete TU5 Quickplay check with an
 isolated save. It plays a chart with both hits and misses, checks the score
 and return to the song library, and prints the location of the log and
