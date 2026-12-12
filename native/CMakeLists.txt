@@ -3044,6 +3044,7 @@ if(RB3X_BUILD_ENGINE)
         # Range from ArkRead_Native.cpp. Last EXPORTED_RUNTIME_METHODS wins.
         target_link_options(rb3-app PRIVATE
             "SHELL:--pre-js ${CMAKE_SOURCE_DIR}/web/rb3x_pre.js"
+            -lidbfs.js  # /content (saves) persists in IndexedDB
             -sEXPORTED_RUNTIME_METHODS=[\"ccall\",\"cwrap\",\"FS\",\"ENV\",\"addRunDependency\",\"removeRunDependency\"])
         set_property(TARGET rb3-app APPEND PROPERTY LINK_DEPENDS "${CMAKE_SOURCE_DIR}/web/rb3x_pre.js")
         foreach(_g IN LISTS _rb3_app_wrap_syms)

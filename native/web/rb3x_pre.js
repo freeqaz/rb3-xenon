@@ -50,7 +50,27 @@
     (async function () {
       var man = await (await fetch('/api/manifest', { cache: 'no-store' })).json();
       var nFetched = 0, nBytes = 0, nRemote = 0, jobs = [];
+      // Saves: RB3_CONTENT_DIR=/content (xdk_shims.cpp's host content store)
+      // is an IDBFS mount, loaded from IndexedDB before main and written back
+      // every 5 s and when the page hides. ?env=... cannot turn this off;
+      // clear the site's storage to start from a fresh save.
       FS.mkdirTree('/content');
+      try {
+        FS.mount(IDBFS, {}, '/content');
+        await new Promise(function (res) { FS.syncfs(true, function (e) {
+          if (e) console.warn('[rb3x-pre] IDBFS load failed: ' + e);
+          res(); }); });
+        var nSaved = 0;
+        (function walk(d) { FS.readdir(d).forEach(function (n) { if (n === '.' || n === '..') return;
+          var p = d + '/' + n; if (FS.isDir(FS.stat(p).mode)) walk(p); else nSaved++; }); })('/content');
+        console.log('[rb3x-pre] /content restored from IndexedDB: ' + nSaved + ' files');
+        var syncing = false;
+        var save = function () { if (syncing) return; syncing = true;
+          FS.syncfs(false, function (e) { syncing = false; if (e) console.warn('[rb3x-pre] IDBFS save failed: ' + e); }); };
+        setInterval(save, 5000);
+        addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') save(); });
+        Module.rb3xSaveNow = save;
+      } catch (e) { console.warn('[rb3x-pre] IDBFS unavailable, saves are per-session: ' + e); }
       for (var mount in man) {
         man[mount].forEach(function (ent) {
           var rel = ent[0], size = ent[1];
