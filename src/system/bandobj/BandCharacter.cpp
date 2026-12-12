@@ -3072,6 +3072,78 @@ static void RepointKeptBoneMergeDir(ObjectDir *self, ObjectDir *dir, int depth) 
         RepointKeptBoneMergeDir(self, dir->SubDirs()[i], depth + 1);
 }
 
+// ============================================================================
+// rbx-props -- retail's INSTRUMENT (sInstrumentDir / sInstResourceDir) repoint, for a
+// subdir the shim keeps.
+//
+// The third arm of the same loss as A39 / A41. An instrument piece
+// (char/main/guitar/<model>.milo, bass, drum/<kit>_<venue>.milo; on_pre_merge sends
+// install_filter with $from as both outfit and instrument dir) carries its geometry in
+// its one subdir, the `<model>_resource.milo`, which OnInstallFilter records as
+// sInstResourceDir. Under retail's kMergeMerge that subdir is walked through Filter,
+// whose instrument arm (o1->Dir() == sInstrumentDir || sInstResourceDir; an
+// RndTransformable the member already has by name -> copy the local xfm when the
+// incoming one has a parent, ::ReplaceRefs onto the member's own, kIgnore) repoints
+// every bone slot and TransParent link the instrument's meshes hold on the resource
+// file's own `bone_guitar_lh_mod.mesh`, `bone_bridge.mesh`, `bone_snare_shake.mesh`, ...
+// onto the member's OWN same-named bones, which the rigging merge
+// (char/main/rigging/guitar_rh.milo, drum.milo, ...) placed in the member's hands or
+// at its seat.
+//
+// The native shim keeps `<model>_resource.milo` as a shared subdir and never walks
+// it, so the meshes stay skinned to the resource file's unparented bone copies at the
+// venue origin. MEASURED (RB3_APP_PROPS_DUMP, TU5 walk frame 9000, small club):
+// guitar d2010_resource.mesh bound to bone_guitar_lh_mod.mesh at (-25.6, -2.6, 38.0)
+// while player0's own one sat between its hands at (65.9, 88.7, 42.8); the bass's at
+// (-26.0, -2.4, 38.0) against (-86.9, 70.6, 41.0); the drum kit's bone_snare_shake at
+// (-2.1, 24.0, 22.7) against (19.1, 122.6, 35.8). The mic, whose resource is not a
+// separate file, merges and was already right. So the guitar and bass were not in
+// any hands and the drummer sat at no kit: all three were drawn, stacked near the
+// venue origin.
+//
+// This runs that arm, with the same ::ReplaceRefs owner scope, over the objects that
+// sit directly in sInstResourceDir (retail's arm tests o1->Dir() exactly, so a deeper
+// shared subdir is not touched). Opt-out: RB3_NO_INSTRUMENT_UNSHARE=1. Trace:
+// `[rbx-props] instrument repoint` under RB3_X21_TRACE.
+static int sInstrumentRepoints = 0; // trace counter: bones repointed, lifetime
+static void RepointKeptInstrumentDir(ObjectDir *self, ObjectDir *dir, int depth) {
+    if (!dir || !sInstResourceDir || depth > 4)
+        return;
+    if (dir == sInstResourceDir) {
+        static const bool off = getenv("RB3_NO_INSTRUMENT_UNSHARE") != nullptr;
+        if (off)
+            return;
+        int repointed = 0, noOwn = 0;
+        for (ObjDirItr<RndTransformable> it(dir, false); it != 0; ++it) {
+            RndTransformable *theirs = it;
+            if (!theirs || theirs->Dir() != sInstResourceDir || !theirs->Name())
+                continue;
+            Hmx::Object *found = self->Find<Hmx::Object>(theirs->Name(), false);
+            if (!found || found == theirs) {
+                noOwn++;
+                continue;
+            }
+            if (theirs->TransParent()) {
+                RndTransformable *mine = dynamic_cast<RndTransformable *>(found);
+                if (mine)
+                    mine->SetLocalXfm(theirs->LocalXfm());
+            }
+            ::ReplaceRefs(theirs, found);
+            repointed++;
+        }
+        sInstrumentRepoints += repointed;
+        if (getenv("RB3_X21_TRACE"))
+            fprintf(stderr,
+                    "[rbx-props] instrument repoint: member='%s' toDir='%s' resource='%s' "
+                    "transforms with own copy=%d, without=%d\n",
+                    self->Name() ? self->Name() : "?",
+                    sToDir ? PathName(sToDir) : "(null)", PathName(dir), repointed, noOwn);
+        return;
+    }
+    for (int i = 0; i < (int)dir->SubDirs().size(); i++)
+        RepointKeptInstrumentDir(self, dir->SubDirs()[i], depth + 1);
+}
+
 // rb3-app gate hook (native/src/rb3_app_gates.cpp): run the A41 repoint for a kept
 // dir with the merge statics set as OnInstallFilter would, and restore them.
 // Returns the number of skeleton bones repointed.
@@ -3162,6 +3234,8 @@ MergeFilter::SubdirAction BandCharacter::FilterSubdir(ObjectDir *o1, ObjectDir *
         UnshareKeptCharShared(this, o1, 0);
         // A41: and Filter's skeleton (sBoneMergeDir) arm, for the same reason.
         RepointKeptBoneMergeDir(this, o1, 0);
+        // rbx-props: and Filter's instrument (sInstResourceDir) arm.
+        RepointKeptInstrumentDir(this, o1, 0);
     }
     return act;
 #else
