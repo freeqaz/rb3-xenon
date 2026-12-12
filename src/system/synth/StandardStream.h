@@ -109,6 +109,26 @@ public:
 
 #ifdef HX_NATIVE
     static float sAudioOffsetMs;
+    // Read-only clock probe for rb3-app's RB3_APP_PAUSE_CLOCK_LOG (lane rbx-pause):
+    // the stream's reported time, its device position (GetRawTime), its VarTimer,
+    // the native wall-clock fallback state and the state machine, side by side.
+    struct NativeClockProbe {
+        float time, raw, timer, wallMs, startMs;
+        int state;
+        bool timerRunning, fallback, wallRunning;
+    };
+    void ProbeClocks(NativeClockProbe &p) {
+        p.time = GetTime();
+        p.raw = (!mChannels.empty() && mSampleRate != 0) ? GetRawTime() : mStartMs;
+        p.timer = mTimer.Ms();
+        p.timerRunning = mTimer.Running();
+        mWallClock.Split();
+        p.wallMs = mWallClock.Ms();
+        p.wallRunning = mWallClock.Running();
+        p.startMs = mStartMs;
+        p.state = mState;
+        p.fallback = mUseTimerFallback;
+    }
 #endif
 
 private:
@@ -177,8 +197,9 @@ protected:
     static bool unk158;
 #ifdef HX_NATIVE
     bool mUseTimerFallback = false; // true when audio output is too slow (headless mode)
-    Timer mWallClock; // independent wall-clock timer for detecting audio lag
-    bool mWallClockStarted = false;
+    // Time spent playing since the last Init, for detecting audio lag: runs
+    // only while kPlaying (UpdateTime starts it, Stop stops it, Init resets it).
+    Timer mWallClock;
 #endif
 #ifdef HX_WEB
     String mDebugTag;

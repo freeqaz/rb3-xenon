@@ -137,6 +137,14 @@ void StandardStream::Stop() {
         );
         mState = kStopped;
         mTimer.Stop();
+#ifdef HX_NATIVE
+        // The fallback detector compares the device position with the time
+        // spent PLAYING, so its clock stops with mTimer (see UpdateTime).
+        // Once the fallback has latched the detector is unused; leaving it
+        // alone then also keeps a deterministic walk's clock reads unchanged.
+        if (!mUseTimerFallback && mWallClock.Running())
+            mWallClock.Stop();
+#endif
     }
 }
 
@@ -480,11 +488,17 @@ void StandardStream::UpdateTime() {
     // slowly, making rawTime lag far behind wall-clock time. Use an independent
     // wall-clock timer (not mTimer, which gets drift-corrected toward rawTime)
     // to detect this. Once detected, bypass drift correction permanently.
+    // mWallClock measures the same span the device position does: time spent
+    // playing since the last Init. Stop() stops it and Init() resets it (lane
+    // rbx-pause). It used to start once per stream and never stop, so after a
+    // pause, whose unpause Resyncs the stream (Game::Rollback), the detector
+    // saw ~0 ms of device audio against the whole song's wall time, pause
+    // included, latched the fallback on a working device and jumped mTimer by
+    // that wall time: the song clock ran 83 s ahead of the audio after a 20 s
+    // pause 62 s into a song.
     if (mState == kPlaying && !mUseTimerFallback) {
-        if (!mWallClockStarted) {
+        if (!mWallClock.Running())
             mWallClock.Start();
-            mWallClockStarted = true;
-        }
         mWallClock.Split();
         float wallElapsed = mWallClock.Ms();
         if (wallElapsed > 500.0f) {
@@ -571,6 +585,14 @@ void StandardStream::Init(float f1, float f2, Symbol s, bool b4) {
     mStartMs = f1;
     mLastStreamTime = f1;
     mTimer.Reset(f1);
+#ifdef HX_NATIVE
+    // A Resync (Game::Rollback's MasterAudio::Jump on every unpause) lands
+    // here with new receivers, whose device position restarts at 0 from the
+    // new mStartMs, so the fallback detector's window restarts too. The
+    // fallback decision itself (mUseTimerFallback) is kept: it describes the
+    // output device, which a jump does not change.
+    mWallClock.Reset();
+#endif
 #ifdef HX_NATIVE
     mFloatSamples = false;
 #else
