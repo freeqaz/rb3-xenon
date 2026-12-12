@@ -20,7 +20,9 @@
 #include "rb3_asm_label.h"
 #include <cstdio>
 #include <cstdlib>
+#ifndef __EMSCRIPTEN__
 #include <execinfo.h>
+#endif
 #include "meta_band/BandUI.h"
 #include "meta/WiiProfileMgr.h"
 #include "meta_band/WiiFriendsProvider.h"
@@ -34,8 +36,10 @@
 extern "C" [[noreturn]] void rb3_app_stub_reached(const char *ring, const char *fn) { // ring: reporter
     fprintf(stderr, "rb3-app: UNREACHED stub [ring %s] %s\n", ring, fn);
     // The caller chain (A1): which boot step reached the stub.
+#ifndef __EMSCRIPTEN__
     void *frames[24];
     backtrace_symbols_fd(frames, backtrace(frames, 24), 2);
+#endif
     fflush(stderr);
     abort();
 }

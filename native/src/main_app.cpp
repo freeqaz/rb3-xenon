@@ -70,6 +70,12 @@
 #include <unistd.h>
 #include <GLFW/glfw3.h>
 #include <vector>
+#ifdef __EMSCRIPTEN__
+#include <algorithm>
+#include <emscripten/em_js.h>
+#include <emscripten/emscripten.h>
+#include "os/Timer.h"
+#endif
 #include "rb3_app_rb3e.h"
 #include "App.h"
 #include "ui/UI.h"
@@ -176,6 +182,109 @@ bool RB3AppDeterministic(); // rb3_app_determinism.cpp
 void TaskMgrSetHeadlessFixedStep(bool on); // obj/Task.cpp (HX_NATIVE)
 void UIManagerSetHeadlessFixedStep(bool on); // ui/UI.cpp (HX_NATIVE)
 
+#ifdef __EMSCRIPTEN__
+// rb3x-web: the retail loop (App::RunWithoutDebugging, `while (true)`) keeps
+// running inside main(); main is JSPI-exported, so awaiting the next animation
+// frame here suspends it and hands the browser one turn of its event loop:
+// WebGPU presents, input and fetch callbacks run. The browser's rAF is the
+// vsync, so this replaces the clock_nanosleep pacing below.
+EM_ASYNC_JS(void, rb3xYieldFrame, (), {
+    await new Promise(function (r) { requestAnimationFrame(function () { r(); }); });
+});
+
+// rb3x-web phase timers (RB3_WEB_TIMERS=1, off by default). The browser's CPU
+// profiler cannot attribute samples on JSPI's secondary stack, where the whole
+// retail loop runs, so this measures from inside: per second, the frame's own
+// work (SystemPoll entry to the next yield), the yield (rAF wait), and every
+// retail AutoTimer (world_draw, char_draw, ui_poll_raw, ...) as ms per frame.
+// AutoTimer::Timers() is the retail registry; mCycles only grows until a
+// Reset/Restart, so a per-frame delta (or the value itself after a reset) is
+// that frame's time in the section. Nested timers overlap (char_draw is inside
+// world_draw).
+namespace {
+struct WebPhaseTimers {
+    bool on = false;
+    double secStart = 0, frameStart = 0, workMs = 0, yieldMs = 0, workMax = 0;
+    int frames = 0;
+    std::vector<std::pair<Timer *, float> > last; // timer, its Ms() at the last frame
+    std::vector<double> accum;
+    void Init() {
+        const char *v = getenv("RB3_WEB_TIMERS");
+        on = v && v[0] && strcmp(v, "0") != 0;
+    }
+    void SampleTimers() {
+        auto &all = AutoTimer::Timers();
+        if (last.size() != all.size()) { // a timer registered since: rebuild, keep sums by pointer
+            std::vector<std::pair<Timer *, float> > nl;
+            std::vector<double> na;
+            for (auto &p : all) {
+                double a = 0;
+                float lv = p.first.Ms();
+                for (size_t i = 0; i < last.size(); i++)
+                    if (last[i].first == &p.first) { a = accum[i]; lv = last[i].second; }
+                nl.push_back({&p.first, lv});
+                na.push_back(a);
+            }
+            last.swap(nl);
+            accum.swap(na);
+        }
+        for (size_t i = 0; i < last.size(); i++) {
+            float now = last[i].first->Ms();
+            float d = now >= last[i].second ? now - last[i].second : now;
+            accum[i] += d;
+            last[i].second = now;
+        }
+    }
+    void BeforeYield(double now) {
+        if (!on) return;
+        double w = frameStart > 0 ? now - frameStart : 0;
+        if (frameStart > 0) {
+            workMs += w;
+            if (w > workMax) workMax = w;
+            frames++;
+        }
+        std::vector<double> before(accum);
+        SampleTimers();
+        if (w >= 100.0 && before.size() == accum.size()) { // a long frame: where did it go (AutoTimer deltas of this frame only)
+            char buf[1024];
+            int n = snprintf(buf, sizeof buf, "rb3x-timers: long frame %.1f ms |", w);
+            for (size_t i = 0; i < accum.size() && n < (int)sizeof buf - 64; i++) {
+                double d = accum[i] - (i < before.size() ? before[i] : 0);
+                if (d >= 1.0) n += snprintf(buf + n, sizeof buf - n, " %s=%.1f", last[i].first->Name().Str(), d);
+            }
+            puts(buf);
+        }
+    }
+    void AfterYield(double before, double now) {
+        if (!on) return;
+        if (frameStart > 0) yieldMs += now - before;
+        frameStart = now;
+        if (secStart == 0) secStart = now;
+        if (now - secStart >= 1000.0 && frames > 0) {
+            std::vector<size_t> idx;
+            for (size_t i = 0; i < accum.size(); i++)
+                if (accum[i] / frames >= 0.05) idx.push_back(i);
+            std::sort(idx.begin(), idx.end(), [&](size_t a, size_t b) { return accum[a] > accum[b]; });
+            char buf[1536];
+            int n = snprintf(buf, sizeof buf,
+                             "rb3x-timers: fps=%.1f work=%.2f (max %.1f) yield=%.2f ms/frame |",
+                             frames * 1000.0 / (now - secStart), workMs / frames, workMax,
+                             yieldMs / frames);
+            for (size_t k = 0; k < idx.size() && k < 16 && n < (int)sizeof buf - 64; k++)
+                n += snprintf(buf + n, sizeof buf - n, " %s=%.2f", last[idx[k]].first->Name().Str(),
+                              accum[idx[k]] / frames);
+            puts(buf);
+            fflush(stdout);
+            secStart = now;
+            frames = 0;
+            workMs = yieldMs = workMax = 0;
+            for (auto &a : accum) a = 0;
+        }
+    }
+} gWebTimers;
+} // namespace
+#endif
+
 namespace {
 int gFramesStarted = 0; // SystemPoll calls since App::Run (frame N starts at call N)
 int gFrameCap = 300;
@@ -197,6 +306,20 @@ timespec gPaceNext; // next frame boundary (CLOCK_MONOTONIC)
 bool gPaceArmed = false;
 
 void PaceFrame() {
+#ifdef __EMSCRIPTEN__
+    // The web AudioDevice is push-model: nothing mixes unless someone pumps it
+    // once a frame (rb3's and dc3's App loops do; natively miniaudio's callback
+    // thread pulls). Without this the worklet played silence and the song
+    // stream's clock fell back to the wall timer (pclock raw=0.0 fb=1).
+    static bool timersInit = (gWebTimers.Init(), true);
+    (void)timersInit;
+    AudioDevice::GetInstance().PumpAudio();
+    double before = emscripten_get_now();
+    gWebTimers.BeforeYield(before);
+    rb3xYieldFrame();
+    gWebTimers.AfterYield(before, emscripten_get_now());
+    return;
+#endif
     int hz = RB3AppHz();
     if (hz <= 0 || RB3AppDeterministic()) return;
     const long period = 1000000000L / hz;
@@ -741,6 +864,13 @@ int main(int argc, char **argv) {
     // engine's text default routes atlas alpha into colour, which drew the
     // coloured button and icon glyphs (Y/A/RB, star, mic) as white discs.
     SetGameGlyphAtlasesKeepRGB(true);
+#ifdef __EMSCRIPTEN__
+    extern bool Rb3AppWebGpuPreInit(); // rb3_app_web.cpp
+    if (!Rb3AppWebGpuPreInit()) {
+        fprintf(stderr, "rb3-app: no WebGPU device\n");
+        return 3;
+    }
+#endif
     App *app = new App(appArgc, appArgv);
     rb3_app_gate("App::App.complete");
     Rb3AppApplyBreakneckDeluxeDefault(); // rb3_app_native_glue.cpp (Deluxe: track speeds x1.5)

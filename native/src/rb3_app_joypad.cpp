@@ -52,6 +52,9 @@
 #include "HxDrums.h"
 #endif
 #include "xdk/xapilibi/xinput.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten/em_asm.h>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -648,6 +651,91 @@ void ChooseKeyboardPad() {
 } // namespace
 #endif
 
+#ifdef __EMSCRIPTEN__
+// The keyboard as a guitar in the browser (lane rbx-web3, 2026-12-12). There is
+// no GLFW window on the web: the engine's web key map (JoypadNativeSource.cpp,
+// window._dc3Keys) is pad 0's menu keys, so the keyboard is pad 0 and reports
+// RB3_APP_KEYBOARD_KIND (default guitar, XInput subtype 6) as natively. On a
+// gameplay screen the fret row and strum keys of the native keyboard guitar are
+// added from a listener of their own: frets 1-5 or A S D F G, strum J / K.
+// The engine's map also binds W A S D to the D-pad, and on a guitar the D-pad
+// is the strum bar, so on a gameplay screen the D-pad bits a held letter key
+// contributed are dropped. A key pressed and released between two polls is
+// latched until the next poll, so a short strum tap is not lost.
+namespace {
+BYTE KeyboardSubType() {
+    static const BYTE sub = [] {
+        const char *v = getenv("RB3_APP_KEYBOARD_KIND");
+        if (!v || !v[0]) return (BYTE)6;
+        BYTE k = KindToSubType(v);
+        if (k) return k;
+        fprintf(stderr, "rb3-app joypad: RB3_APP_KEYBOARD_KIND=%s is not " RB3_APP_KINDS "\n", v);
+        fflush(stderr);
+        _Exit(2);
+    }();
+    return sub;
+}
+
+// Bits are JoypadButton positions: A(green)=6 kPad_Xbox_A, B(red)=5, Y(yellow)=4,
+// X(blue)=7, LB(orange)=2, DUp=12, DDown=14; checked against the enum below.
+static_assert(kPad_Xbox_A == 6 && kPad_Xbox_B == 5 && kPad_Xbox_Y == 4 && kPad_Xbox_X == 7 &&
+                  kPad_Xbox_LB == 2 && kPad_DUp == 12 && kPad_DDown == 14,
+              "web keyboard guitar bit table");
+
+// Returns the guitar bits held or tapped since the last call; *wasd gets the
+// D-pad bits that W A S D (held) put into the engine's map.
+unsigned ReadWebGuitarKeys(unsigned *wasd) {
+    static bool installed = false;
+    if (!installed) {
+        installed = true;
+        EM_ASM({
+            var m = new Object();
+            m['Digit1'] = 1<<6; m['KeyA'] = 1<<6;
+            m['Digit2'] = 1<<5; m['KeyS'] = 1<<5;
+            m['Digit3'] = 1<<4; m['KeyD'] = 1<<4;
+            m['Digit4'] = 1<<7; m['KeyF'] = 1<<7;
+            m['Digit5'] = 1<<2; m['KeyG'] = 1<<2;
+            m['KeyJ'] = 1<<12; m['KeyK'] = 1<<14;
+            var w = new Object();
+            w['KeyW'] = 1<<12; w['KeyA'] = 1<<15; w['KeyS'] = 1<<14; w['KeyD'] = 1<<13;
+            window._rb3xGtrHeld = 0; window._rb3xGtrTap = 0; window._rb3xWasd = 0;
+            window._rb3xGtrCodes = new Object();
+            window._rb3xWasdCodes = new Object();
+            document.addEventListener('keydown', function(e) {
+                if (e.ctrlKey || e.altKey || e.metaKey) return;
+                if (m[e.code]) { window._rb3xGtrCodes[e.code] = m[e.code]; window._rb3xGtrTap |= m[e.code]; }
+                if (w[e.code]) window._rb3xWasdCodes[e.code] = w[e.code];
+            }, true);
+            document.addEventListener('keyup', function(e) {
+                delete window._rb3xGtrCodes[e.code];
+                delete window._rb3xWasdCodes[e.code];
+            }, true);
+        });
+        printf("rb3-app joypad: web keyboard is pad 0 (XInput subtype %d); frets 1-5 / ASDFG, strum J/K\n",
+               (int)KeyboardSubType());
+        fflush(stdout);
+    }
+    *wasd = (unsigned)EM_ASM_INT({
+        var b = 0;
+        for (var k in window._rb3xWasdCodes) b |= window._rb3xWasdCodes[k];
+        return b;
+    });
+    return (unsigned)EM_ASM_INT({
+        var b = window._rb3xGtrTap;
+        for (var k in window._rb3xGtrCodes) b |= window._rb3xGtrCodes[k];
+        window._rb3xGtrTap = 0;
+        return b;
+    });
+}
+
+bool OnGameplayScreen() {
+    if (!TheUI || !TheUI->CurrentScreen()) return false;
+    const char *screen = TheUI->CurrentScreen()->Name();
+    return !strcmp(screen, "game_screen") || !strcmp(screen, "practice_game_screen");
+}
+} // namespace
+#endif // __EMSCRIPTEN__
+
 void JoypadPoll() {
     int poll = JoypadNativeSourceAdvance(); // loads MILO_INPUT_SCRIPT at poll 0
 #if defined(__APPLE__) || defined(__linux__)
@@ -687,6 +775,15 @@ void JoypadPoll() {
             gPad[pad] = JoypadNativePadState();
             gPad[pad].connected = true;
             gPad[pad].buttons = keyboard;
+        }
+#endif
+#ifdef __EMSCRIPTEN__
+        if (pad == 0) {
+            gKeyboardPad = 0;
+            unsigned wasd = 0;
+            const unsigned guitar = ReadWebGuitarKeys(&wasd);
+            if (KeyboardSubType() == 6 && OnGameplayScreen())
+                gPad[0].buttons = (gPad[0].buttons & ~wasd) | guitar;
         }
 #endif
         if (gExtra[pad].on) { // RB3_APP_EXTRA_PADS: this pad is its own script's
@@ -833,7 +930,7 @@ BYTE SubTypeOf(int pad) {
 #ifdef __linux__
     if (pad >= 0 && pad < kNumJoypads && gDrumActive[pad]) return 8;
 #endif
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__EMSCRIPTEN__)
     if (IsKeyboardPad(pad)) return KeyboardSubType();
 #endif
     return PadSubType();

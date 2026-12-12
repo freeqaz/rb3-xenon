@@ -1135,7 +1135,7 @@ if(NOT DEFINED Dawn_DIR)
     set(Dawn_DIR "${_rb3x_dawn_default}"
         CACHE PATH "Path to Dawn's CMake package config")
 endif()
-if(RB3X_BUILD_ENGINE AND NOT EXISTS "${Dawn_DIR}/DawnConfig.cmake")
+if(RB3X_BUILD_ENGINE AND NOT EMSCRIPTEN AND NOT EXISTS "${Dawn_DIR}/DawnConfig.cmake")
     message(WARNING
         "RB3X_BUILD_ENGINE=ON but no Dawn at ${Dawn_DIR} — disabling the engine "
         "(rb3-frame will not be built). Point -DDawn_DIR at a Dawn install to "
@@ -1173,7 +1173,8 @@ if(RB3X_BUILD_ENGINE)
         ${CMAKE_SOURCE_DIR}/src        # native shims + stl/ STLport-shape shims
         ${REPO_ROOT}/src
         ${REPO_ROOT}/src/system)
-    if(APPLE)
+    # compat/darwin/hash_map is a libc++ shim; emscripten's STL is libc++ too.
+    if(APPLE OR EMSCRIPTEN)
         list(APPEND MILO_ENGINE_DECOMP_INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/src/compat/darwin)
     endif()
 
@@ -1266,12 +1267,26 @@ if(RB3X_BUILD_ENGINE)
         NetworkSocket_Stub.cpp
         ThreadCall_Native.cpp
         VirtualKeyboard_Stub.cpp)
+    if(EMSCRIPTEN)
+        # rb3x-web: xenon's File_Native.cpp (POSIX over MEMFS) and the real
+        # os/CDReader.cpp + ArkRead_Native.cpp (ark bytes over HTTP Range) own
+        # file access on the web too; the engine's MEMFS-only web twins, which
+        # bypass the archive (dc3/rb3-web's extracted-tree model), stay out.
+        list(APPEND MILO_ENGINE_DECOMP_PLATFORM_EXCLUDE File_Web.cpp CDReader_Web.cpp)
+    endif()
 
     # Sticky CACHE + FORCE so a stale value from an earlier configure can't linger.
     set(MILO_ENGINE_BUILD_GFX   ON  CACHE BOOL   "xenon: build the WebGPU gfx core" FORCE)
     set(MILO_ENGINE_GPU_BACKEND dc3 CACHE STRING "xenon: WgpuRnd : NgRnd GPU backend" FORCE)
     set(MILO_ENGINE_BUILD_TESTS OFF CACHE BOOL   "" FORCE)
 
+    # rb3x-web (2026-12-12): under emcmake the engine builds its web platform
+    # layer (emdawnwebgpu instead of Dawn, WebAssets fetch, Web audio/GpuDevice),
+    # as dc3-web and rb3-web do. Unlike those two, the *_Web.cpp TUs stay in
+    # libmilo-engine.a for now (no target-specific canvas header yet).
+    if(EMSCRIPTEN)
+        set(MILO_BUILD_WEB ON CACHE BOOL "Engine web platform layer" FORCE)
+    endif()
     add_subdirectory(${MILO_ENGINE_PATH} milo-engine)
     if(APPLE)
         # Dear ImGui creates its Metal layer through Cocoa.
@@ -2684,6 +2699,12 @@ if(RB3X_BUILD_ENGINE)
     # of them except AudioDevice.cpp.o's libc poll), so none is defined; a TU
     # that does name one fails to link instead of interposing libc.
     set(_rb3_app_sym_libc_names compress login logout mount poll splice wait)
+    if(EMSCRIPTEN)
+        # synth/filterdesign.cpp defines a C function `expand`. ELF lets the
+        # strong function override the weak `Symbol expand`; wasm-ld refuses
+        # the data/function type clash, so the Symbol is not generated there.
+        list(APPEND _rb3_app_sym_libc_names expand)
+    endif()
     if(APPLE)
         list(APPEND _rb3_app_sym_libc_names major minor)
         # Keep weak symbol fallbacks in the executable. dyld can otherwise
@@ -2701,6 +2722,12 @@ if(RB3X_BUILD_ENGINE)
     else()
         set(_rb3_app_sym_attributes "__attribute__((weak))")
         set(_rb3_app_stubs "${CMAKE_SOURCE_DIR}/src/rb3_app_link_stubs.s")
+        if(EMSCRIPTEN)
+            # The stub file is x86-64 assembly. On wasm, unresolved references
+            # are left as imports (--allow-undefined below) and the engine's
+            # missing_stubs.js warns at the first call, as rb3-web does.
+            set(_rb3_app_stubs "")
+        endif()
     endif()
     set(_defs "")
     set(_interns "")
@@ -2923,6 +2950,14 @@ if(RB3X_BUILD_ENGINE)
         ${CMAKE_SOURCE_DIR}/src/rb3_app_gates.cpp
         ${CMAKE_SOURCE_DIR}/src/rb3_app_determinism.cpp
         ${CMAKE_SOURCE_DIR}/src/rb3_app_mic_native.cpp)
+    if(EMSCRIPTEN)
+        # rb3x-web: the browser-only boot steps (async WebGPU device before App).
+        list(APPEND _rb3_app_all ${CMAKE_SOURCE_DIR}/src/rb3_app_web.cpp
+            # The movie system hands out WebMovieImpl on the web
+            # (rb3_app_native_glue.cpp); the engine keeps its body out of
+            # libmilo-engine.a (dc3 compiles its own), so rb3-app compiles it.
+            ${MILO_ENGINE_PATH}/src/platform/WebMovieImpl.cpp)
+    endif()
     rb3_add_executable(rb3-app ${_rb3_app_all})
     list(APPEND MILO_TARGETS rb3-app)
     # RB3_NATIVE_PRESENCEMGR: the real PresenceMgr.cpp is linked (App::App calls
@@ -2998,6 +3033,34 @@ if(RB3X_BUILD_ENGINE)
         set_property(TARGET rb3-app PROPERTY CXX_COMPILER_LAUNCHER
             "${Python3_EXECUTABLE};${_rb3_app_wrap_tool};${_rb3_app_wrap_syms};--")
         set_property(TARGET rb3-app APPEND PROPERTY LINK_DEPENDS "${_rb3_app_wrap_tool}")
+    elseif(EMSCRIPTEN)
+        # wasm-ld has --wrap; emcc picks its own linker.
+        milo_engine_apply_web_target_options(rb3-app)
+        target_compile_definitions(rb3-app PRIVATE HX_WEB=1)
+        target_link_options(rb3-app PRIVATE -Wl,--error-limit=0
+            "SHELL:-Wl,--allow-undefined" -sMAXIMUM_MEMORY=2GB)
+        # rb3x_pre.js stages the disc/TU5 headers in MEMFS and sets argv/env
+        # (native/web/server.py serves the data); the ark bytes come over HTTP
+        # Range from ArkRead_Native.cpp. Last EXPORTED_RUNTIME_METHODS wins.
+        target_link_options(rb3-app PRIVATE
+            "SHELL:--pre-js ${CMAKE_SOURCE_DIR}/web/rb3x_pre.js"
+            -lidbfs.js  # /content (saves) persists in IndexedDB
+            -sEXPORTED_RUNTIME_METHODS=[\"ccall\",\"cwrap\",\"FS\",\"ENV\",\"addRunDependency\",\"removeRunDependency\"])
+        set_property(TARGET rb3-app APPEND PROPERTY LINK_DEPENDS "${CMAKE_SOURCE_DIR}/web/rb3x_pre.js")
+        # RB3X_WEB_RELEASE: the served build (scripts/web/build.sh --release), as
+        # rb3's RB3_WEB_RELEASE: no DWARF (-g0; the name section stays, so a CPU
+        # profile and a CDP stack still show real frames), no JS ASSERTIONS and no
+        # stack-overflow instrumentation. The engine helper's -g2/-sASSERTIONS=1/
+        # -sSTACK_OVERFLOW_CHECK=2 come earlier on the link line; the last wins.
+        # Link-only: the objects are the same as the debug build's (both -O3).
+        option(RB3X_WEB_RELEASE "rb3-app web: release link (-g0, no ASSERTIONS)" OFF)
+        if(RB3X_WEB_RELEASE)
+            target_link_options(rb3-app PRIVATE -g0 --profiling-funcs
+                -sASSERTIONS=0 -sSTACK_OVERFLOW_CHECK=0)
+        endif()
+        foreach(_g IN LISTS _rb3_app_wrap_syms)
+            target_link_options(rb3-app PRIVATE -Wl,--wrap=${_g})
+        endforeach()
     else()
         target_link_options(rb3-app PRIVATE -fuse-ld=lld -Wl,--error-limit=0)
         foreach(_g IN LISTS _rb3_app_wrap_syms)
