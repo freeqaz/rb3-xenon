@@ -2953,6 +2953,7 @@ if(RB3X_BUILD_ENGINE)
     if(EMSCRIPTEN)
         # rb3x-web: the browser-only boot steps (async WebGPU device before App).
         list(APPEND _rb3_app_all ${CMAKE_SOURCE_DIR}/src/rb3_app_web.cpp
+            ${CMAKE_SOURCE_DIR}/src/rb3x_web_stem_receiver.cpp
             # The movie system hands out WebMovieImpl on the web
             # (rb3_app_native_glue.cpp); the engine keeps its body out of
             # libmilo-engine.a (dc3 compiles its own), so rb3-app compiles it.

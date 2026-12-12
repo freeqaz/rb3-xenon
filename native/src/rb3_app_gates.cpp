@@ -49,8 +49,20 @@ extern "C" void rb3_app_gate(const char *step) { // ring: native-real
 // engine's StreamReceiverNative::Create. Unset, the first streamed sound
 // (splash_screen, frame ~13 of App::Run) calls through null in
 // StreamReceiver::New. A failure stops the boot here, rc 7, rather than there.
+#ifdef __EMSCRIPTEN__
+StreamReceiver *rb3x_web_stream_receiver_create(int, int, bool, int);
+#endif
 static void rb3_app_check_stream_receiver_factory() { // ring: native-real
     StreamReceiverFactoryFunc *f = StreamReceiver::sFactory;
+#ifdef __EMSCRIPTEN__
+    // Web: the stem receiver factory (rb3x_web_stem_receiver.cpp), which hands
+    // out StreamReceiverNative itself whenever the off-main mix is unusable.
+    if (f == &rb3x_web_stream_receiver_create) {
+        rb3_app_gate("SynthInit() set StreamReceiver::sFactory = rb3x_web_stream_receiver_create "
+                     "(web: off-main stems, else StreamReceiverNative::Create)");
+        return;
+    }
+#endif
     if (f == &StreamReceiverNative::Create) {
         rb3_app_gate("SynthInit() set StreamReceiver::sFactory = StreamReceiverNative::Create "
                      "(retail Synth360::Init 0x82B5DC78 -> StreamReceiver360::Init 0x82B6C688)");

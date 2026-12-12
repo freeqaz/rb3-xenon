@@ -507,6 +507,9 @@ extern "C" void OutputDebugStringA(const char *msg) { // ring: native-real
 #include "audio/AudioDevice.h"
 #include "platform/StreamReceiver_Native.h"
 #include "synth/StreamReceiver.h"
+#ifdef __EMSCRIPTEN__
+StreamReceiver *rb3x_web_stream_receiver_create(int, int, bool, int);
+#endif
 // ring-class: Rb3AppNativeSynth native-real
 bool rb3_app_sung_mic_init();
 Mic *rb3_app_sung_mic(int);
@@ -519,7 +522,13 @@ class Rb3AppNativeSynth : public Synth {
 public:
     virtual void Init() override {
         Synth::Init();
+#ifdef __EMSCRIPTEN__
+        // Web: song stems mixed by the AudioWorklet (rb3x_web_stem_receiver.cpp),
+        // which falls back to StreamReceiverNative::Create itself.
+        StreamReceiver::sFactory = rb3x_web_stream_receiver_create;
+#else
         StreamReceiver::sFactory = StreamReceiverNative::Create; // as StreamReceiver360::Init 0x82B6C688
+#endif
         AudioDevice::GetInstance().Init(44100); // the engine NativeSynth's rate
     }
     virtual void Terminate() override {

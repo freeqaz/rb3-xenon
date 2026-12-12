@@ -845,7 +845,7 @@ int StandardStream::ConsumeData(void **v, int numSamples, int startSamp) {
     // Without this, decoded audio is silently dropped when the buffer is full,
     // causing the Vorbis decoder to advance past unconsumed data.
     for (int i = 0; i < (int)mChannels.size(); i++) {
-        StreamReceiverNative *rcvr = static_cast<StreamReceiverNative *>(mChannels[i]);
+        StreamReceiver *rcvr = mChannels[i]; // virtual: the web stem receiver is not a StreamReceiverNative
         int availSamples = rcvr->AvailableWriteBytes() / 2; // bytes → samples (16-bit)
         if (availSamples < samplesToConsume) {
             samplesToConsume = availSamples;
