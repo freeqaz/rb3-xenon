@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""rb3-xenon web dev server (rb3x-web, 2026-12-12). Loopback only.
+
+Serves the rb3-app web build and the game data READ-ONLY, so the wasm can read
+the retail .ark archives by HTTP Range instead of loading 5.5 GB into memory.
+
+  /                      page (native/web/index.html, rb3x_pre.js)
+  /build/<f>             the build dir (rb3-app.js, rb3-app.wasm, audio-worklet.js)
+  /data/<mount>/<path>   a data root, Range-capable (206), e.g. /data/disc/gen/main_xbox_3.ark
+  /api/manifest          JSON {mount: [[relpath, size], ...]} of every data root
+
+Mounts (defaults are where the native rb3-app reads them on the owner's box):
+  disc = --disc (the Xbox disc tree, holds gen/main_xbox.hdr + main_xbox_N.ark)
+  tu5  = --tu   (the TU5 package, gen/patch_xbox.hdr + patch_xbox_0.ark)
+
+The game data is copyrighted: this server refuses to bind anything but a
+loopback address.
+"""
+import argparse, http.server, ipaddress, json, os, re, socketserver, sys, urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MOUNTS = {}
+BUILD = None
+TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.wasm': 'application/wasm',
+         '.json': 'application/json', '.png': 'image/png', '.map': 'application/json'}
+
+
+def manifest():
+    out = {}
+    for name, root in MOUNTS.items():
+        files = []
+        for d, _, fs in os.walk(root, followlinks=True):
+            for f in fs:
+                p = os.path.join(d, f)
+                try:
+                    files.append([os.path.relpath(p, root), os.path.getsize(p)])
+                except OSError:
+                    pass
+        files.sort()
+        out[name] = files
+    return out
+
+
+def safe_join(root, rel):
+    p = os.path.realpath(os.path.join(root, rel))
+    r = os.path.realpath(root)
+    return p if p == r or p.startswith(r + os.sep) else None
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, fmt, *args):
+        if os.environ.get('RB3X_SERVER_QUIET') != '1':
+            sys.stderr.write('%s\n' % (fmt % args))
+
+    def send_bytes(self, code, body, ctype):
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        if path == '/api/manifest':
+            return self.send_bytes(200, json.dumps(manifest()).encode(), 'application/json')
+        if path in ('/', '/index.html'):
+            return self.send_file(os.path.join(HERE, 'index.html'))
+        if path == '/rb3x_pre.js':
+            return self.send_file(os.path.join(HERE, 'rb3x_pre.js'))
+        if path.startswith('/build/'):
+            p = safe_join(BUILD, path[len('/build/'):])
+            return self.send_file(p) if p else self.send_bytes(403, b'no', 'text/plain')
+        m = re.match(r'^/data/([^/]+)/(.+)$', path)
+        if m and m.group(1) in MOUNTS:
+            p = safe_join(MOUNTS[m.group(1)], m.group(2))
+            return self.send_file(p) if p else self.send_bytes(403, b'no', 'text/plain')
+        self.send_bytes(404, b'not found', 'text/plain')
+
+    def send_file(self, p):
+        if not p or not os.path.isfile(p):
+            return self.send_bytes(404, b'not found', 'text/plain')
+        size = os.path.getsize(p)
+        ctype = TYPES.get(os.path.splitext(p)[1], 'application/octet-stream')
+        rng = self.headers.get('Range')
+        start, end, code = 0, size - 1, 200
+        if rng:
+            m = re.match(r'bytes=(\d*)-(\d*)$', rng.strip())
+            if not m:
+                return self.send_bytes(416, b'bad range', 'text/plain')
+            if m.group(1):
+                start = int(m.group(1))
+                end = int(m.group(2)) if m.group(2) else size - 1
+            else:  # suffix range
+                start = max(0, size - int(m.group(2)))
+            end = min(end, size - 1)
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header('Content-Range', 'bytes */%d' % size)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            code = 206
+        n = end - start + 1
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(n))
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Cache-Control', 'no-store')
+        if code == 206:
+            self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, size))
+        self.end_headers()
+        if self.command == 'HEAD':
+            return
+        with open(p, 'rb') as f:
+            f.seek(start)
+            left = n
+            while left > 0:
+                chunk = f.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def main():
+    global BUILD
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--port', type=int, default=8463)
+    ap.add_argument('--bind', default='127.0.0.1')
+    ap.add_argument('--build', default=os.path.join(HERE, '..', 'build-web'))
+    ap.add_argument('--disc', default='/home/free/code/milohax/rb3/orig-assets/xbox-zip')
+    ap.add_argument('--tu', default='/home/free/code/milohax/rb3-xenon/orig/45410914/tu5-package')
+    a = ap.parse_args()
+    if not ipaddress.ip_address(a.bind).is_loopback:
+        sys.exit('refusing to bind %s: the game data may only be served on loopback' % a.bind)
+    BUILD = os.path.realpath(a.build)
+    MOUNTS['disc'] = os.path.realpath(a.disc)
+    if a.tu and a.tu != 'none':
+        MOUNTS['tu5'] = os.path.realpath(a.tu)
+    print('rb3x web server on http://%s:%d/ build=%s mounts=%s' % (a.bind, a.port, BUILD, MOUNTS), flush=True)
+    Server((a.bind, a.port), Handler).serve_forever()
+
+
+if __name__ == '__main__':
+    main()

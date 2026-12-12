@@ -380,6 +380,25 @@ HANDLE CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T stackSize,
     pthread_mutex_unlock(&gShimThreadExitMutex);
     pthread_attr_destroy(&attr);
 
+#ifdef __EMSCRIPTEN__
+    // rb3x-web: the wasm is built without -pthread, so pthread_create fails
+    // (EAGAIN). Retail's only engine thread here is the XInput poll loop
+    // (Joypad_Xbox.cpp XinputJoypadThreadStart, an endless Sleep(4) loop that
+    // asserts its handle is non-null); the browser has no XInput, so the thread
+    // is PARKED: a live, never-scheduled thread object (waits on it block, its
+    // exit code reads STILL_ACTIVE). Web input has to come in another way.
+    if (rc != 0) {
+        static DWORD sParkedId = 0x7E000000u;
+        thr->id = ++sParkedId;
+        ShimThreadExitCodes()[thr->id] = kShimStillActive;
+        ShimLiveThreads()[thr->id] = thr;
+        printf("rb3x-web: CreateThread(start=%p): no threads on the web, parked as id 0x%x "
+               "(never runs)\n", (void *)lpStartAddress, (unsigned)thr->id);
+        fflush(stdout);
+        delete data;
+        rc = 0;
+    }
+#endif
     if (rc != 0) {
         delete data;
         return nullptr;
@@ -1691,6 +1710,15 @@ unsigned int XGSurfaceSize(int width, int height, int, unsigned int) {
 extern "C" int XNetRandom(unsigned char *pb, unsigned int cb) {
 #ifdef __APPLE__
     arc4random_buf(pb, cb);
+#elif defined(__EMSCRIPTEN__)
+    // rb3x-web: emscripten's libc has no getrandom (it became an unresolved
+    // import whose stub returns 0, so the loop below spun forever); getentropy
+    // is crypto.getRandomValues, at most 256 bytes a call.
+    for (unsigned int done = 0; done < cb;) {
+        unsigned int n = cb - done < 256 ? cb - done : 256;
+        if (getentropy(pb + done, n) != 0) return -1;
+        done += n;
+    }
 #else
     unsigned int done = 0;
     while (done < cb) {

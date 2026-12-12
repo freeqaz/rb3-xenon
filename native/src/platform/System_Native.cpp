@@ -117,7 +117,9 @@ void NativeDetectOverlayDir() {
 // Native archive initialization - simplified from ArchiveInit()
 // Skips TheContentMgr dependency, directly creates archive from known path
 void NativeArchiveInit() {
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) && !defined(RB3_NATIVE_APP)
+    // rb3-app on the web (rb3x-web) keeps the retail archive below: its ark
+    // bytes come over HTTP Range (ArkRead_Native.cpp). This arm is dc3's.
     // Web port: files are pre-extracted and served via HTTP into MEMFS.
     // No .ark archive needed — disable the CD/archive system so files
     // are opened directly via POSIX (backed by Emscripten MEMFS).
@@ -169,7 +171,7 @@ void SystemPreInit(int argc, char **argv, const char *config) {
     // InitMakeString before NativeDetectDataDir (which uses MakeString)
     InitMakeString();
     // Detect game data directory before engine init
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) || defined(RB3_NATIVE_APP)
     NativeDetectDataDir();
     NativeDetectOverlayDir();
 #endif

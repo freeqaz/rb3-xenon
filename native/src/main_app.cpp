@@ -70,6 +70,9 @@
 #include <unistd.h>
 #include <GLFW/glfw3.h>
 #include <vector>
+#ifdef __EMSCRIPTEN__
+#include <emscripten/em_js.h>
+#endif
 #include "rb3_app_rb3e.h"
 #include "App.h"
 #include "ui/UI.h"
@@ -176,6 +179,17 @@ bool RB3AppDeterministic(); // rb3_app_determinism.cpp
 void TaskMgrSetHeadlessFixedStep(bool on); // obj/Task.cpp (HX_NATIVE)
 void UIManagerSetHeadlessFixedStep(bool on); // ui/UI.cpp (HX_NATIVE)
 
+#ifdef __EMSCRIPTEN__
+// rb3x-web: the retail loop (App::RunWithoutDebugging, `while (true)`) keeps
+// running inside main(); main is JSPI-exported, so awaiting the next animation
+// frame here suspends it and hands the browser one turn of its event loop:
+// WebGPU presents, input and fetch callbacks run. The browser's rAF is the
+// vsync, so this replaces the clock_nanosleep pacing below.
+EM_ASYNC_JS(void, rb3xYieldFrame, (), {
+    await new Promise(function (r) { requestAnimationFrame(function () { r(); }); });
+});
+#endif
+
 namespace {
 int gFramesStarted = 0; // SystemPoll calls since App::Run (frame N starts at call N)
 int gFrameCap = 300;
@@ -197,6 +211,10 @@ timespec gPaceNext; // next frame boundary (CLOCK_MONOTONIC)
 bool gPaceArmed = false;
 
 void PaceFrame() {
+#ifdef __EMSCRIPTEN__
+    rb3xYieldFrame();
+    return;
+#endif
     int hz = RB3AppHz();
     if (hz <= 0 || RB3AppDeterministic()) return;
     const long period = 1000000000L / hz;

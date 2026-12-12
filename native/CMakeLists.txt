@@ -1267,6 +1267,13 @@ if(RB3X_BUILD_ENGINE)
         NetworkSocket_Stub.cpp
         ThreadCall_Native.cpp
         VirtualKeyboard_Stub.cpp)
+    if(EMSCRIPTEN)
+        # rb3x-web: xenon's File_Native.cpp (POSIX over MEMFS) and the real
+        # os/CDReader.cpp + ArkRead_Native.cpp (ark bytes over HTTP Range) own
+        # file access on the web too; the engine's MEMFS-only web twins, which
+        # bypass the archive (dc3/rb3-web's extracted-tree model), stay out.
+        list(APPEND MILO_ENGINE_DECOMP_PLATFORM_EXCLUDE File_Web.cpp CDReader_Web.cpp)
+    endif()
 
     # Sticky CACHE + FORCE so a stale value from an earlier configure can't linger.
     set(MILO_ENGINE_BUILD_GFX   ON  CACHE BOOL   "xenon: build the WebGPU gfx core" FORCE)
@@ -3024,6 +3031,13 @@ if(RB3X_BUILD_ENGINE)
         target_compile_definitions(rb3-app PRIVATE HX_WEB=1)
         target_link_options(rb3-app PRIVATE -Wl,--error-limit=0
             "SHELL:-Wl,--allow-undefined" -sMAXIMUM_MEMORY=2GB)
+        # rb3x_pre.js stages the disc/TU5 headers in MEMFS and sets argv/env
+        # (native/web/server.py serves the data); the ark bytes come over HTTP
+        # Range from ArkRead_Native.cpp. Last EXPORTED_RUNTIME_METHODS wins.
+        target_link_options(rb3-app PRIVATE
+            "SHELL:--pre-js ${CMAKE_SOURCE_DIR}/web/rb3x_pre.js"
+            -sEXPORTED_RUNTIME_METHODS=[\"ccall\",\"cwrap\",\"FS\",\"ENV\",\"addRunDependency\",\"removeRunDependency\"])
+        set_property(TARGET rb3-app APPEND PROPERTY LINK_DEPENDS "${CMAKE_SOURCE_DIR}/web/rb3x_pre.js")
         foreach(_g IN LISTS _rb3_app_wrap_syms)
             target_link_options(rb3-app PRIVATE -Wl,--wrap=${_g})
         endforeach()

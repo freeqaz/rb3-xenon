@@ -39,9 +39,74 @@
 #include <unistd.h>
 #include <vector>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/em_js.h>
+#include <string>
+// rb3x-web: the arks are not in the browser. The page (native/web/rb3x_pre.js)
+// stages each .ark as a ZERO-LENGTH MEMFS placeholder at the same path the
+// native app would open (/disc/gen/main_xbox_N.ark, /tu5/gen/patch_xbox_0.ark),
+// and the dev server serves the real file at /data<abs path> with HTTP Range.
+// A read suspends main() under JSPI (main is JSPI-exported by the engine's
+// milo_engine_apply_web_target_options), so NativeArkRead stays synchronous to
+// its caller, exactly as pread is. Chosen over the engine's WebAssetsRangeFetch
+// because that one is poll-based (a caller has to come back next frame) and
+// takes a `long` offset, 32-bit on wasm32 (the largest part, main_xbox_8.ark,
+// is 1.97 GB, just under that; a Deluxe or DLC ark need not be). Bytes are cached JS-side in 1 MiB chunks (LRU, 96 MiB): the
+// engine reads many small pieces of the same region (hdr walks, milo blocks).
+EM_ASYNC_JS(int, rb3xArkFetch, (const char *urlC, double offset, int length, void *dst), {
+    var url = UTF8ToString(urlC);
+    var C = 1 << 20, MAXCHUNKS = 96;
+    var st = Module.__rb3xArk || (Module.__rb3xArk = { lru: new Map(), reqs: 0, bytes: 0 });
+    var c0 = Math.floor(offset / C), c1 = Math.floor((offset + length - 1) / C);
+    var key = function (c) { return url + '#' + c; };
+    var have = {};
+    for (var c = c0; c <= c1; c++) {
+        var b = st.lru.get(key(c));
+        if (b) { st.lru.delete(key(c)); st.lru.set(key(c), b); have[c] = b; }
+    }
+    var c = c0;
+    while (c <= c1) {
+        if (have[c]) { c++; continue; }
+        var e = c;
+        while (e + 1 <= c1 && !have[e + 1]) e++;
+        var from = c * C, to = (e + 1) * C - 1;
+        var buf;
+        try {
+            var r = await fetch(url, { headers: { Range: 'bytes=' + from + '-' + to } });
+            if (r.status !== 206 && r.status !== 200) { console.error('rb3xArkFetch: HTTP ' + r.status + ' ' + url); return -1; }
+            buf = new Uint8Array(await r.arrayBuffer());
+            if (r.status === 200) buf = buf.subarray(from, to + 1);
+        } catch (err) { console.error('rb3xArkFetch: ' + err + ' ' + url); return -1; }
+        st.reqs++; st.bytes += buf.length;
+        for (var k = c; k <= e; k++) {
+            var piece = buf.subarray((k - c) * C, Math.min(buf.length, (k - c + 1) * C));
+            have[k] = piece;
+            st.lru.set(key(k), piece);
+            while (st.lru.size > MAXCHUNKS) st.lru.delete(st.lru.keys().next().value);
+        }
+        c = e + 1;
+    }
+    var out = 0;
+    for (var c = c0; c <= c1; c++) {
+        var b = have[c];
+        var lo = c === c0 ? offset - c * C : 0;
+        var hi = Math.min(b.length, c === c1 ? offset + length - c * C : C);
+        if (hi <= lo) break;
+        HEAPU8.set(b.subarray(lo, hi), dst + out);
+        out += hi - lo;
+    }
+    return out;
+});
+#endif
+
 namespace {
     // Lazily opened, indexed by ark part number. Empty == not yet initialized.
     std::vector<int> gArkFds;
+#ifdef __EMSCRIPTEN__
+    // Per part: the server URL of a remote (zero-length placeholder) ark, or
+    // empty when MEMFS holds the real bytes and pread serves it.
+    std::vector<std::string> gArkUrls;
+#endif
     bool gArkInitFailed = false;
 
     void CloseAll() {
@@ -88,6 +153,20 @@ namespace {
                 return false;
             }
             gArkFds[i] = fd;
+#ifdef __EMSCRIPTEN__
+            gArkUrls.resize((size_t)numArks);
+            struct stat st;
+            if (fstat(fd, &st) == 0 && st.st_size == 0) {
+                std::string abs = fullPath.c_str();
+                if (abs.empty() || abs[0] != '/') {
+                    char cwd[512];
+                    if (getcwd(cwd, sizeof(cwd))) abs = std::string(cwd) + "/" + abs;
+                }
+                gArkUrls[i] = "/data" + abs;
+                MILO_LOG("NativeArkRead: ark part %d '%s' is remote: %s\n", i,
+                         fullPath.c_str(), gArkUrls[i].c_str());
+            }
+#endif
         }
         return true;
     }
@@ -110,6 +189,17 @@ bool NativeArkRead(int arkFile, long long byteOffset, void *buffer, int bytes) {
     }
     int fd = gArkFds[arkFile];
     if (fd < 0) return false;
+#ifdef __EMSCRIPTEN__
+    if (arkFile < (int)gArkUrls.size() && !gArkUrls[arkFile].empty()) {
+        int got = rb3xArkFetch(gArkUrls[arkFile].c_str(), (double)byteOffset, bytes, buffer);
+        if (got != bytes) {
+            MILO_LOG("NativeArkRead: remote read ark=%d off=%lld want=%d got=%d (%s)\n",
+                     arkFile, byteOffset, bytes, got, gArkUrls[arkFile].c_str());
+            return false;
+        }
+        return true;
+    }
+#endif
 
     // pread, not lseek+read: no shared file-position state, so this stays correct
     // if the engine ever reads two ArkFiles in the same part concurrently.
