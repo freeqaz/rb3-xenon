@@ -84,6 +84,82 @@
     });
   };
 
+  // ---- Song hold (rb3x-web10) ----
+  // While main waits in a data read (JSPI), no game frame runs, but the AudioWorklet keeps
+  // mixing the song's stems from their ~8.9 s rings, and the song clock is the frames the
+  // worklet consumed (rb3x_web_stem_receiver.cpp). A long wait therefore played the song on
+  // under a frozen picture and, when main came back, the clock caught up: a 65 s outage
+  // skipped 9.8 s of song (VALIDATION5 O2). So once a game read has waited
+  // RB3_WEB_SONG_HOLD_MS (default 150; 0 = off) while song stems are playing
+  // (Module.rb3xStemsLive, set by the receiver), the AudioContext is suspended: the worklet
+  // stops, the clock stops, and both carry on from the same sample when the read completes.
+  // While held, AudioContext.resume() calls from elsewhere (the engine resumes on every
+  // keydown/click for the autoplay unlock) are deferred to the end of the hold.
+  // rb3x_web_audio_held_recently() (C++, via rb3xHold.recent) lets StandardStream's
+  // headless-device detector ignore the held span, which it would otherwise read as a
+  // device running at <10% of real time and switch the song to the wall clock.
+  var hold = Module.rb3xHold = { on: false, ctx: null, count: 0, heldMs: 0, since: 0, lastEnd: -1e9,
+                                 timer: 0, resumeWanted: false, log: [] };
+  var origResume = (typeof AudioContext !== 'undefined') ? AudioContext.prototype.resume : null;
+  if (origResume) {
+    // Every AudioContext the page makes (the engine makes one), so the hold and the help
+    // card's audio unlock can reach it.
+    var OrigAC = AudioContext;
+    var WrappedAC = function (o) { var c = o === undefined ? new OrigAC() : new OrigAC(o); hold.ctx = c; return c; };
+    WrappedAC.prototype = OrigAC.prototype;
+    try { window.AudioContext = WrappedAC; } catch (e) {}
+    AudioContext.prototype.resume = function () {
+      if (hold.on && this === hold.ctx) { hold.resumeWanted = true; return Promise.resolve(); }
+      return origResume.call(this);
+    };
+  }
+  var holdMs = function () { var v = parseFloat(envOr('RB3_WEB_SONG_HOLD_MS', '150')); return isNaN(v) ? 150 : v; };
+  var holdStart = function () {
+    var c = hold.ctx;
+    if (hold.on || !c || c.state !== 'running' || !(Module.rb3xStemsLive > 0) || net.waiting <= 0) return;
+    hold.on = true; hold.since = performance.now(); hold.count++; hold.resumeWanted = false;
+    hold.failAt = net.failures + net.retrying;
+    c.suspend().catch(function () {});
+    console.warn('[rb3x-hold] song held: a data read has waited ' + (hold.since - net.waitSince).toFixed(0) + ' ms (hold #' + hold.count + ')');
+    notify();
+  };
+  var holdEnd = function () {
+    if (!hold.on) return;
+    var now = performance.now(), d = now - hold.since;
+    hold.on = false; hold.heldMs += d; hold.lastEnd = now;
+    // outage: a request failed during the hold (the server, not the link's speed)
+    hold.log.push([Math.round(hold.since), Math.round(d), net.failures + net.retrying !== hold.failAt]); if (hold.log.length > 64) hold.log.shift();
+    origResume.call(hold.ctx).catch(function () {});
+    console.warn('[rb3x-hold] song resumed after ' + (d / 1000).toFixed(1) + ' s held');
+    notify();
+  };
+  hold.arm = function () {
+    var d = holdMs();
+    if (d <= 0 || hold.on || hold.timer || !origResume) return;
+    hold.timer = setTimeout(function () { hold.timer = 0; holdStart(); }, d);
+  };
+  hold.disarm = function () {
+    if (net.waiting > 0) return;
+    if (hold.timer) { clearTimeout(hold.timer); hold.timer = 0; }
+    holdEnd();
+  };
+  hold.recent = function () { return hold.on || performance.now() - hold.lastEnd < 2000; };
+  // Held seconds over the last `win` ms (the slow-link notice in index.html reads it);
+  // slowOnly: only holds during which no request failed (a slow link, not an outage).
+  hold.heldIn = function (win, slowOnly) {
+    var now = performance.now(), from = now - win, s = 0;
+    for (var i = 0; i < hold.log.length; i++) { var a = hold.log[i][0], b = a + hold.log[i][1]; if (b > from && !(slowOnly && hold.log[i][2])) s += b - Math.max(a, from); }
+    if (hold.on && !(slowOnly && net.failures + net.retrying !== hold.failAt)) s += now - Math.max(hold.since, from);
+    return s / 1000;
+  };
+  // The page's first-gesture audio unlock (help card close, panel buttons): resume the
+  // context unless a hold has it.
+  window.rb3xAudioUnlock = function () {
+    var c = hold.ctx; if (!c || c.state !== 'suspended') return;
+    if (hold.on) { hold.resumeWanted = true; return; }
+    origResume.call(c).then(function () { console.log('[rb3x-pre] AudioContext resumed by the page'); }).catch(function () {});
+  };
+
   // The ark reader: ArkRead_Native.cpp's EM_ASYNC_JS rb3xArkFetch is a one-line call to
   // this (the JS moved here in rb3x-web9 so it can change without touching a file the
   // desktop build compiles). Bytes come in C-byte chunks (RB3_WEB_ARK_CHUNK_KB, default
@@ -222,9 +298,10 @@
     var waitedOn = Object.keys(wait).length;
     if (waitedOn) {
       if (!net.waiting++) net.waitSince = t0;
+      hold.arm();
       try { for (var wk in wait) have[wk] = await wait[wk]; }
       catch (err) { console.error('rb3xArkFetch: ' + err + ' ' + url); return -1; }
-      finally { net.waiting--; }
+      finally { net.waiting--; hold.disarm(); }
     }
     var waited = performance.now() - t0;
     if (waited >= 1) { st.waits++; st.waitMs += waited; }

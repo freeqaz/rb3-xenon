@@ -85,12 +85,32 @@ def version_info():
     return info
 
 
+def current_token(path):
+    """The ?v= token that names what this path serves now, or None (rb3x-web10).
+
+    /release/*: the build token (build_version, what /api/version gives index.html);
+    /data/ and /zdata/: the file's whole-second mtime, which rb3x_pre.js takes from the
+    manifest."""
+    if path.startswith('/release/'):
+        return build_version()
+    m = re.match(r'^/z?data/([^/]+)/(.+)$', path)
+    if m and m.group(1) in MOUNTS:
+        p = safe_join(MOUNTS[m.group(1)], m.group(2))
+        try:
+            return str(int(os.stat(p).st_mtime)) if p else None
+        except OSError:
+            return None
+    return None
+
+
 def cache_control(path, query):
-    stamped = 'v' in urllib.parse.parse_qs(query)
+    v = urllib.parse.parse_qs(query).get('v')
     if path.startswith('/debug/') or path == '/api/version':
         return 'no-store'
-    if stamped and (path.startswith('/release/') or path.startswith('/data/') or path.startswith('/zdata/')):
-        # The URL names the content (build token / file mtime): never revalidate.
+    if v and v[0] == current_token(path):
+        # The URL names the content (build token / file mtime): never revalidate. Only
+        # the CURRENT token: any other ?v= (an old build's, a typo, ?v=bogus) used to be
+        # cached for a year too, under a URL that would then never change again.
         return 'public, max-age=31536000, immutable'
     return 'no-cache'
 

@@ -25,6 +25,9 @@ bool StandardStream::sReportLargeTimerErrors = true;
 #ifdef HX_NATIVE
 float StandardStream::sAudioOffsetMs = 0.0f;
 #endif
+#if defined(HX_NATIVE) && defined(__EMSCRIPTEN__)
+extern "C" int rb3x_web_audio_held_recently(); // native/src/rb3x_web_stem_receiver.cpp
+#endif
 
 StandardStream::ChannelParams::ChannelParams()
     : mPan(0.0f), mSlipSpeed(1.0f), mSlipEnabled(0), mADSR(), mFaders(nullptr),
@@ -497,6 +500,12 @@ void StandardStream::UpdateTime() {
     // that wall time: the song clock ran 83 s ahead of the audio after a 20 s
     // pause 62 s into a song.
     if (mState == kPlaying && !mUseTimerFallback) {
+#ifdef __EMSCRIPTEN__
+        // rb3x-web10: the page held the AudioContext for a starved data read (the song
+        // hold, rb3x_pre.js): the device clock stopped on purpose. Restart the window.
+        if (rb3x_web_audio_held_recently())
+            mWallClock.Reset();
+#endif
         if (!mWallClock.Running())
             mWallClock.Start();
         mWallClock.Split();

@@ -70,6 +70,11 @@ html,body{margin:0;height:100%;background:#000;color:#ddd;overflow:hidden;
 #net{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:25;display:none;
   background:rgba(60,40,0,.92);color:#fe8;border:1px solid #a80;border-radius:6px;padding:6px 12px;font:13px system-ui,sans-serif}
 #net.on{display:block}
+/* Slow-link notice (rb3x-web10): once, when song data keeps arriving slower than it plays. */
+#slow{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:24;display:none;max-width:min(560px,92vw);
+  background:rgba(20,20,20,.92);color:#eee;border:1px solid #e8a31a;border-radius:6px;padding:8px 12px;font:13px/1.4 system-ui,sans-serif}
+#slow.on{display:block}
+#net.on~#slow{top:48px}
 #loading .btns{display:none;gap:10px}
 #loading.neterr .btns{display:flex}
 #loading .btns button{background:#e8a31a;color:#000;border:0;border-radius:6px;padding:8px 16px;font:600 14px system-ui,sans-serif;cursor:pointer}
@@ -89,6 +94,7 @@ html,body{margin:0;height:100%;background:#000;color:#ddd;overflow:hidden;
   <div id="dl"><i></i><b></b></div>
 </div></div>
 <div id="net" role="status" aria-live="polite"></div>
+<div id="slow" role="status" aria-live="polite"></div>
 <div id="ctl">
   <button id="helpbtn" type="button" title="Controls (H)">? Keys</button>
   <button id="fsbtn" type="button" title="Fullscreen (F2, or double-click the game)">Fullscreen</button>
@@ -191,10 +197,21 @@ var rb3xBoot = (function () {
   };
   // Network give-up panel (rb3x-web9): the same box as the error panel, but not latched:
   // "Try again" resumes the suspended reads (Module.rb3xNetRetry) and puts the page back.
-  var netShown = false, saved = null;
+  var netShown = false, saved = null, probeIv = 0, probing = false;
   B.netPanel = function (show, why, what) {
     if (failed || show === netShown) return;
-    netShown = show;
+    netShown = B.netShown = show;
+    // rb3x-web10: the panel clears by itself when the server answers again: every 3 s a
+    // tiny no-store request, and on an answer the same thing "Try again" does. Not for a
+    // 4xx give-up (the server answered, it refused; retrying would only loop).
+    clearInterval(probeIv); probeIv = 0;
+    if (show && !/HTTP 4\d\d/.test(why || '')) probeIv = setInterval(function () {
+      if (!netShown || probing) return;
+      probing = true;
+      fetch('api/version', { cache: 'no-store' }).then(function (r) {
+        if (r.ok && netShown && window.rb3xNetRetry) { console.warn('[rb3x-net] the server answers again: retrying by itself'); window.rb3xNetRetry(); }
+      }).catch(function () {}).then(function () { probing = false; });
+    }, 3000);
     var h1 = el.querySelector('h1');
     if (show) {
       saved = { cls: el.className, h1: h1.innerHTML, txt: txt.textContent };
@@ -202,8 +219,8 @@ var rb3xBoot = (function () {
       h1.textContent = 'Lost the connection to the game server';
       txt.textContent = 'while reading ' + (what || 'game data');
       err.textContent = why + '\n\n' + (B.firstFrameMs
-        ? 'The game is paused where it was. "Try again" carries on from the same place once the server answers; reloading starts over (saves are kept).'
-        : '"Try again" retries the download once the server answers; reloading starts over.');
+        ? 'The game is paused where it was, the song too. It carries on from the same place by itself once the server answers ("Try again" asks now); reloading starts over (saves are kept).'
+        : 'The download carries on by itself once the server answers ("Try again" asks now); reloading starts over.');
       var rb = document.getElementById('netretry'); if (rb) rb.focus();
     } else if (saved) {
       el.className = saved.cls; h1.innerHTML = saved.h1; txt.textContent = saved.txt; err.textContent = '';
@@ -234,7 +251,9 @@ window.rb3xNetChanged = function (n) {
 // been waiting on the network for over 0.4 s (song and venue loads on a slow link).
 (function () {
   var dl = document.getElementById('dl'), bar = dl.firstElementChild, lab = dl.lastElementChild;
-  var TITLE_MB = 70, offAt = 0, epBytes = -1;
+  // ~76: measured 74.5-76 MB read to the title (VALIDATION5 item 5); the label never
+  // shows more than its own total.
+  var TITLE_MB = 76, offAt = 0, epBytes = -1;
   setInterval(function () {
     var M = window.Module || {}, ark = M.__rb3xArk, n = M.rb3xNet, now = performance.now();
     var mb = ark ? (ark.bytes + (ark.pcBytes || 0)) / 1048576 : 0;
@@ -243,7 +262,8 @@ window.rb3xNetChanged = function (n) {
     else if (rb3xBoot.firstFrameMs && !rb3xBoot.titleMs) {
       on = true; dl.classList.remove('indet');
       bar.style.width = (Math.min(0.97, mb / TITLE_MB) * 100).toFixed(1) + '%';
-      lab.textContent = 'Loading game data ' + mb.toFixed(0) + ' / ~' + TITLE_MB + ' MB';
+      lab.textContent = (n && (n.retrying > 0 || n.gaveUp)) ? 'Waiting for the server\u2026'
+        : 'Loading game data ' + Math.min(mb, TITLE_MB).toFixed(0) + ' / ~' + TITLE_MB + ' MB';
     } else if (rb3xBoot.titleMs && n) {
       if (n.waiting > 0 && now - n.waitSince > 400) {
         if (epBytes < 0) epBytes = mb;
@@ -251,11 +271,40 @@ window.rb3xNetChanged = function (n) {
       }
       if (now < offAt) {
         on = true; dl.classList.add('indet'); bar.style.width = '';
-        lab.textContent = 'Loading ' + (mb - epBytes).toFixed(1) + ' MB';
+        var hd = M.rb3xHold;
+        // rb3x-web10: during an outage the count stood at "Loading 0.0 MB" for the whole
+        // hold; say what it is waiting for instead.
+        lab.textContent = (n.retrying > 0 || n.gaveUp) ? 'Waiting for the server\u2026'
+          : (hd && hd.on) ? 'Song paused: loading\u2026'
+          : 'Loading ' + (mb - epBytes).toFixed(1) + ' MB';
       } else epBytes = -1;
     }
     dl.classList.toggle('on', on);
   }, 250);
+})();
+// ---- Slow-link notice (rb3x-web10) ----------------------------------------------
+// With the song hold (rb3x_pre.js) a link slower than the song's stream pauses the song
+// until its data arrives instead of skipping it. If that keeps happening (5 s or more of
+// song held over 30 s, in 2 or more holds, with no request failing), say why, once a
+// session, at the top of the page (clear of the note highway); it goes 15 s after the
+// holds stop. Holds during which a request failed are an outage (the reconnect notice
+// and the panel cover those) and do not count.
+(function () {
+  var box = document.getElementById('slow'), shownAt = 0, done = false;
+  setInterval(function () {
+    var M = window.Module || {}, h = M.rb3xHold, n = M.rb3xNet, now = performance.now();
+    if (!h || !n) return;
+    if (!shownAt && !done && n.retrying === 0 && !n.gaveUp && h.count >= 2 && h.heldIn(30000, true) >= 5) {
+      shownAt = now; done = true;
+      box.textContent = 'Your connection is slower than the song needs. The song pauses until its ' +
+        'data arrives and then carries on from the same place, so it will keep stopping on this ' +
+        'connection. A song played once is kept in this browser and plays through next time.';
+      box.classList.add('on');
+      console.warn('[rb3x-page] slow-link notice shown (' + h.heldIn(30000, true).toFixed(1) + ' s held in 30 s, ' + h.count + ' holds)');
+    } else if (shownAt && now - shownAt > 15000 && h.heldIn(15000) === 0) {
+      shownAt = 0; box.classList.remove('on');
+    }
+  }, 500);
 })();
 if (!navigator.gpu) {
   rb3xBoot.fail('This browser has no WebGPU. The game needs a browser with WebGPU and ' +
@@ -384,6 +433,10 @@ addEventListener('unhandledrejection', function (e) {
       if (f) { var p = f.call(e); if (p && p.catch) p.catch(function (x) { console.warn('[rb3x-page] fullscreen refused: ' + x); }); } }
   }
   function setHelp(open) {
+    // rb3x-web10: closing the help (its key is swallowed below, so the engine's keydown
+    // listener never sees it) is the visitor's first gesture on a first visit: unlock
+    // audio here, or it stayed suspended until the second key.
+    if (!open && window.rb3xAudioUnlock) window.rb3xAudioUnlock();
     help.classList.toggle('open', open);
     if (!open) document.getElementById('milo-canvas').focus();
     try { localStorage.setItem('rb3x.helpSeen', '1'); } catch (e) {}
@@ -399,6 +452,22 @@ addEventListener('unhandledrejection', function (e) {
   // closes an open help panel and does not reach the game.
   addEventListener('keydown', function (e) {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
+    // rb3x-web10: while the "Lost the connection" panel is up, keys go to the panel only.
+    // Enter / Space press the focused button (Space did nothing with the game running: the
+    // game's own listener cancels its default), Tab and the arrows move between the two
+    // buttons, everything else is dropped. The key-up of a key taken here is dropped too
+    // (Enter used to reach the game and select on the next screen).
+    if (window.rb3xBoot && rb3xBoot.netShown) {
+      var rb = document.getElementById('netretry'), lb = document.getElementById('netreload');
+      e.preventDefault(); e.stopImmediatePropagation(); swallowUp[e.code] = 1;
+      if (e.repeat) return;
+      if (window.rb3xAudioUnlock) window.rb3xAudioUnlock();
+      if (e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Space')
+        (document.activeElement === lb ? lb : rb).click();
+      else if (e.code === 'Tab' || /^Arrow/.test(e.code))
+        (document.activeElement === rb ? lb : rb).focus();
+      return;
+    }
     if (e.code === 'F2') { e.preventDefault(); e.stopImmediatePropagation(); toggleFs(); return; }
     if ((e.code === 'KeyH' || e.code === 'F1') && !window._miloTextCapture) {
       e.preventDefault(); e.stopImmediatePropagation(); setHelp(!help.classList.contains('open')); return;

@@ -108,6 +108,7 @@ public:
         if (mRegistered) {
             AudioDevice::GetInstance().UnregisterMusicStem(this);
             gRegisteredStems--;
+            PublishLive();
         }
         if (mInMixer)
             AudioDevice::GetInstance().RemoveSource(this);
@@ -136,6 +137,7 @@ public:
             AudioDevice::GetInstance().RegisterMusicStem(this);
             mRegistered = true;
             gRegisteredStems++;
+            PublishLive();
         } else if (mGroup->mode == 0 && !mInMixer) {
             AudioDevice::GetInstance().AddSource(this);
             mInMixer = true;
@@ -257,6 +259,11 @@ public:
     }
 
 private:
+    // rb3x-web10: rb3x_pre.js holds the AudioContext during a starved data read only
+    // while song stems are playing (Module.rb3xStemsLive).
+    static void PublishLive() {
+        EM_ASM({ Module.rb3xStemsLive = $0; }, gRegisteredStems);
+    }
     static void DecideGroup(Group *g) {
         int freeSlots = kMaxLiveStems - gRegisteredStems;
         bool stems = StemsMode() == 1 && g->size > 2 && g->size <= freeSlots;
@@ -325,6 +332,16 @@ int StemsMode() {
 }
 
 } // namespace
+
+// rb3x-web10: StandardStream::UpdateTime's headless-device detector (HX_NATIVE) compares
+// the device clock with a wall timer and, under 10% of real time, switches the stream to
+// the wall clock for good. While rb3x_pre.js holds the AudioContext for a starved read
+// (the song hold) the device clock stops ON PURPOSE; a hold longer than ~9x the song time
+// played so far would latch that switch and jump the song by the hold. The detector
+// restarts its window while this returns 1 (a hold is on or ended under 2 s ago).
+extern "C" int rb3x_web_audio_held_recently() {
+    return EM_ASM_INT({ var h = Module.rb3xHold; return (h && h.recent()) ? 1 : 0; });
+}
 
 // StreamReceiver::sFactory on the web (rb3_app_native_glue.cpp).
 StreamReceiver *rb3x_web_stream_receiver_create(int numBuffers, int sampleRate, bool slip,
