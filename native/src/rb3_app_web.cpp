@@ -11,8 +11,21 @@
 // does too (main_web.cpp BOOT_GPU_WAIT / BOOT_GPU_READY). main() is JSPI-exported, so the wait yields to the browser.
 #ifdef __EMSCRIPTEN__
 #include "platform/Rnd_Wgpu.h"
+#include <GLFW/glfw3.h>
 #include <cstdio>
 #include <emscripten.h>
+
+// The engine defines gNativeWindow only off the web (Rnd_Wgpu.cpp,
+// #ifndef __EMSCRIPTEN__), but rb3-app reads it on every target (main_app.cpp's
+// glfwSetWindowTitle and per-frame glfwWindowShouldClose, rb3_app_playtest.cpp,
+// rb3_app_joypad.cpp). Under --allow-undefined wasm-ld resolved the undefined DATA
+// symbol to linear-memory address 0, so the pointer read whatever sits there:
+// 0 in the release link, and in the debug link (-sASSERTIONS) emscripten's
+// address-zero integrity cookie 0x63736d65 ('emsc', writeStackCookie). Debug
+// therefore saw a "window", called the GLFW stubs, and ?debug=true aborted on
+// glfwSetWindowTitle. The browser has no GLFW window: define it, null, here.
+// (Engine-side fix: define it on the web too; see SLICE8.md.)
+GLFWwindow *gNativeWindow = nullptr;
 
 bool Rb3AppWebGpuPreInit() {
     if (!gWgpuRnd) {
