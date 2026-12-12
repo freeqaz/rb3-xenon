@@ -65,6 +65,9 @@
 // multi-player walk is hashed per player and per band. Without extra pads the
 // line is byte-for-byte the scorewalk one.
 // Record: docs/decomp/BANDWALK_MULTIPLAYER_SCORING_WALK_2026-11-23.md.
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -726,6 +729,28 @@ void rb3_app_determinism_frame(int frame) { // ring: native-real
     AutoDeploy(frame);
     HeapSnapFrame(frame, Name(TheUI ? TheUI->CurrentScreen() : nullptr));
     PropsDumpFrame(frame);
+#ifdef __EMSCRIPTEN__
+    // RB3_APP_SCORE_LOG=1 (web, lane rbx-web3): the band and per-player score
+    // state once a second of wall clock while a Game exists, outside the
+    // deterministic walk (the browser cannot run one), so a keyboard-played song
+    // shows its hits and misses in the console.
+    static const bool scoreLog = [] {
+        const char *v = getenv("RB3_APP_SCORE_LOG");
+        return v && *v && strcmp(v, "0") != 0;
+    }();
+    if (scoreLog && TheGame) {
+        static double last = 0;
+        const double now = emscripten_get_now() / 1000.0;
+        if (now - last >= 1.0) {
+            last = now;
+            uint64_t h = 0;
+            std::string game = ScoreState(h);
+            printf("rb3-app: frame %d score song=%.3f%s\n", frame,
+                   TheTaskMgr.Seconds(TaskMgr::kRealTime), game.c_str());
+            fflush(stdout);
+        }
+    }
+#endif
     if (!gDet) return;
     if (RB3AppHz() > 0) {
         // Lane framerate: frame N starts one frame after frame N-1, or, when frame N-1's

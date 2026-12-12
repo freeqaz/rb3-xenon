@@ -212,6 +212,11 @@ bool gPaceArmed = false;
 
 void PaceFrame() {
 #ifdef __EMSCRIPTEN__
+    // The web AudioDevice is push-model: nothing mixes unless someone pumps it
+    // once a frame (rb3's and dc3's App loops do; natively miniaudio's callback
+    // thread pulls). Without this the worklet played silence and the song
+    // stream's clock fell back to the wall timer (pclock raw=0.0 fb=1).
+    AudioDevice::GetInstance().PumpAudio();
     rb3xYieldFrame();
     return;
 #endif
