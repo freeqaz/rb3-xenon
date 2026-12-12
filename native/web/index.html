@@ -275,7 +275,7 @@ window.rb3xNetChanged = function (n) {
         // rb3x-web10: during an outage the count stood at "Loading 0.0 MB" for the whole
         // hold; say what it is waiting for instead.
         lab.textContent = (n.retrying > 0 || n.gaveUp) ? 'Waiting for the server\u2026'
-          : (hd && hd.on) ? 'Song paused: loading ' + (mb - epBytes).toFixed(1) + ' MB'
+          : (hd && hd.on) ? 'Song paused: loading\u2026'
           : 'Loading ' + (mb - epBytes).toFixed(1) + ' MB';
       } else epBytes = -1;
     }
