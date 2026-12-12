@@ -55,11 +55,11 @@ StreamReceiver *rb3x_web_stream_receiver_create(int, int, bool, int);
 static void rb3_app_check_stream_receiver_factory() { // ring: native-real
     StreamReceiverFactoryFunc *f = StreamReceiver::sFactory;
 #ifdef __EMSCRIPTEN__
-    // Web: the stem receiver factory (rb3x_web_stem_receiver.cpp), which hands
-    // out StreamReceiverNative itself whenever the off-main mix is unusable.
+    // Web: the stem receiver factory (rb3x_web_stem_receiver.cpp): AudioWorklet
+    // stems for song streams, the main-thread mix (StreamReceiverNative's model) otherwise.
     if (f == &rb3x_web_stream_receiver_create) {
         rb3_app_gate("SynthInit() set StreamReceiver::sFactory = rb3x_web_stream_receiver_create "
-                     "(web: off-main stems, else StreamReceiverNative::Create)");
+                     "(web: AudioWorklet stems or the main-thread mix per stream)");
         return;
     }
 #endif

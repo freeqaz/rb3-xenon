@@ -523,8 +523,8 @@ public:
     virtual void Init() override {
         Synth::Init();
 #ifdef __EMSCRIPTEN__
-        // Web: song stems mixed by the AudioWorklet (rb3x_web_stem_receiver.cpp),
-        // which falls back to StreamReceiverNative::Create itself.
+        // Web: rb3x_web_stem_receiver.cpp's receiver; a song stream's channels are
+        // mixed by the AudioWorklet, other streams on the main-thread mix as before.
         StreamReceiver::sFactory = rb3x_web_stream_receiver_create;
 #else
         StreamReceiver::sFactory = StreamReceiverNative::Create; // as StreamReceiver360::Init 0x82B6C688

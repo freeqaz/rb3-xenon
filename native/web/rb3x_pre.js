@@ -138,3 +138,110 @@
              windows: stats.windows, loudWindows: stats.loudWindows, maxRms: stats.maxRms };
   };
 })();
+
+// Undefined-function stubs, counted and loud (slice 5; the rb3 pattern, rb3
+// master native/web/rb3_pre.js). rb3-app links with --allow-undefined, so every
+// function the web link never defined becomes a JS import that Emscripten
+// fills with `abort("missing function: X")`. The engine's missing_stubs.js
+// turns that abort into warn-once + return 0, but only after runtime init (a
+// call during static init still aborts) and with no count or caller. Here the
+// imports themselves are replaced before the wasm is instantiated:
+//   window.__rb3StubHits[sym] = {count, callers, benign}; window.rb3StubReport()
+//   ?stubs=warn (release default) logs the first call of each symbol and returns 0;
+//   ?stubs=abort (default with ?debug=true) aborts on the first call of any
+//   symbol not listed as benign or known below.
+// A stub returns 0. (An i64-returning import would need a BigInt; none is
+// called on the measured paths.)
+(function () {
+  var q = new URLSearchParams((typeof location !== 'undefined' && location.search) || '');
+  var stubMode = q.get('stubs') || (q.get('debug') === 'true' ? 'abort' : 'warn');
+  // 0 is the right answer on the web (read at the call sites; SLICE5.md).
+  var BENIGN = {
+    // Web debug label for a receiver: its readers (DebugDescribe, the WEBAUDIO
+    // receiver log) are HX_WEB-only and libmilo-engine.a is built without HX_WEB.
+    '_ZN20StreamReceiverNative13SetDebugLabelEPKc': 1,
+  };
+  // Called, and wrong, but not fixed here (SLICE5.md says why): logged as an
+  // error, never aborts, so abort mode stops only on a NEW symbol.
+  var KNOWN = {
+    // engine: the web GpuDevice (GpuDevice_Web.cpp) has no RenderScaleRange;
+    // Rnd_Wgpu's locals stay 1.0 (needs an engine change, three-game check).
+    '_ZNK9GpuDevice16RenderScaleRangeERfS0_': 1,
+    // BeatClock.cpp compiles nowhere natively either (SongPos has no Phrase,
+    // native/CMakeLists.txt _MILO_FORK_EXCLUDE); a BeatClock in a milo file
+    // would be left unconstructed.
+    '_ZN9BeatClockC1Ev': 1,
+  };
+  var hits = {};
+  window.__rb3StubHits = hits;
+  window.rb3StubReport = function () {
+    return Object.keys(hits).map(function (k) {
+      return { symbol: k, count: hits[k].count, benign: hits[k].benign,
+               callers: Object.keys(hits[k].callers).join(' | ') };
+    }).sort(function (a, b) { return b.count - a.count; });
+  };
+  function caller() {
+    var st = '';
+    try { st = String(new Error().stack || ''); } catch (e) {}
+    var frames = [], lines = st.split('\n');
+    for (var i = 0; i < lines.length && frames.length < 3; i++) {
+      var l = lines[i];
+      if (l.indexOf('wasm') === -1) continue;
+      frames.push(l.trim().replace(/^at /, '').replace(/^[\w.-]*\.wasm\./, '')
+        .replace(/ \([^()]*wasm-function[^()]*\)$/, ''));
+    }
+    return frames.join(' <- ');
+  }
+  function makeStub(sym) {
+    return function () {
+      var h = hits[sym];
+      if (!h) h = hits[sym] = { count: 0, callers: {}, benign: !!BENIGN[sym] };
+      h.count++;
+      if (h.count === 1 || (h.count & (h.count - 1)) === 0) { // first call, then powers of two
+        var c = caller();
+        h.callers[c] = (h.callers[c] || 0) + 1;
+        if (h.count === 1) {
+          var msg = '[rb3-stub] undefined function called: ' + sym +
+            (h.benign ? ' (benign)' : (KNOWN[sym] ? ' (known bug)' : ' (NEW)')) + ' from ' + c;
+          if (h.benign) console.warn(msg); else console.error(msg);
+          if (stubMode === 'abort' && !h.benign && !KNOWN[sym] && typeof abort === 'function')
+            abort('rb3 undefined function called: ' + sym + ' from ' + c);
+        }
+      }
+      return 0;
+    };
+  }
+  var origInstantiate = Module.instantiateWasm;
+  Module.instantiateWasm = function (imports, successCallback) {
+    var n = 0;
+    for (var modName in imports) {
+      var mod = imports[modName];
+      if (!mod || typeof mod !== 'object') continue;
+      for (var name in mod) {
+        var v = mod[name];
+        if (typeof v !== 'function') continue;
+        var src = '';
+        try { src = String(v); } catch (e) {}
+        if (v.stub === true || src.indexOf('missing function') !== -1) { mod[name] = makeStub(name); n++; }
+      }
+    }
+    console.log('[rb3x-pre] replaced ' + n + ' missing-function stubs (stubs=' + stubMode + ')');
+    if (origInstantiate) return origInstantiate.call(this, imports, successCallback);
+    var wasmPath = Module.locateFile ? Module.locateFile('rb3-app.wasm', '') : 'rb3-app.wasm';
+    function viaArrayBuffer() {
+      return fetch(wasmPath).then(function (r) { return r.arrayBuffer(); })
+        .then(function (b) { return WebAssembly.instantiate(b, imports); })
+        .then(function (res) { successCallback(res.instance, res.module); });
+    }
+    var p = (typeof WebAssembly.instantiateStreaming === 'function')
+      ? WebAssembly.instantiateStreaming(fetch(wasmPath), imports)
+          .then(function (res) { successCallback(res.instance, res.module); })
+          .catch(function (err) {
+            console.warn('[rb3x-pre] instantiateStreaming failed (' + err + '); arrayBuffer fallback');
+            return viaArrayBuffer();
+          })
+      : viaArrayBuffer();
+    p.catch(function (err) { console.error('[rb3x-pre] instantiateWasm failed: ' + err); });
+    return {}; // exports arrive through successCallback
+  };
+})();
