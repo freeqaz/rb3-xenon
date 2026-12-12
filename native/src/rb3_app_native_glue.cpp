@@ -16,6 +16,10 @@
 #include "os/CritSec.h"
 #include "os/Debug.h"
 #include "synth/Synth.h"
+#include "meta_band/ModifierMgr.h"
+#include "obj/Data.h"
+#include "os/System.h"
+#include "utl/Symbol.h"
 #include <cstdio>
 
 // Retail defines it outside the decompiled tree (os/Debug.cpp, which rb3-app
@@ -288,6 +292,90 @@ bool Rb3NativeGamePath(const char *path, bool forWrite, char *out, size_t capaci
     if (host.size() >= capacity) return false;
     memcpy(out, host.c_str(), host.size() + 1);
     return true;
+}
+
+// Breakneck Speed (mod_doublespeed, TrackPanelDirBase::UpdateTrackSpeed's 1.5x
+// scroll factor) is ON by default in rb3-app (owner, 2026-12-12). A default,
+// not a force: a stored choice wins. rb3_app_gates.cpp's ModifierMgr::Init
+// wrapper calls the two functions below around the constructor.
+//
+// TU5: retail's config/modifiers.dtb has `(mod_doublespeed save_value)` with
+//   no `use_save_value`, so ModifierMgr::Save writes the bool into the
+//   profile's global options but ModifierMgr::Load reads it and drops it:
+//   on a console Breakneck is off at every boot, whatever was saved. To let
+//   a stored choice win, the first function adds `use_save_value` to that one
+//   entry before the constructor reads the list (the save LAYOUT depends on
+//   `save_value` only, so saves stay byte-compatible both ways). The second
+//   sets the starting value after the constructor, before any save is read;
+//   ProfileMgr::LoadGlobalOptions -> ModifierMgr::Load then overwrites it
+//   with the stored bool. A fresh save therefore starts on; a save written
+//   before this change stores what that session had (off unless the player
+//   turned it on) and keeps it; turning it off in the modifier screen marks
+//   the global options dirty (ToggleModifierEnabled, use_save_value) and is
+//   stored and kept.
+// Deluxe: Deluxe's modifiers.dta already has `save_value use_save_value`,
+//   and Deluxe has no Breakneck modifier of its own: main_hub's dx_correct_bns
+//   (ui/main/main_hub.dta) turns an active mod_doublespeed off and multiplies
+//   every $trackspeed_<inst> by 1.5 (dx_fixup_bns), then writes
+//   dx_settings.dta; Deluxe's track speed menu is the off switch. So the
+//   default applies only while Deluxe has NO dx_settings.dta (a fresh Deluxe
+//   save): once the file exists its track speeds are the saved choice, and
+//   re-enabling the modifier on every boot would compound them
+//   (1.5 -> 2.25 -> capped 2.5).
+// RB3_APP_BREAKNECK=0 restores retail: no default, no use_save_value.
+static bool Rb3AppBreakneckOptedOut() {
+    const char *env = std::getenv("RB3_APP_BREAKNECK");
+    return env && env[0] == '0' && env[1] == '\0';
+}
+
+void Rb3AppBreakneckBeforeModifierMgrInit() { // ring: native-real
+    if (Rb3AppBreakneckOptedOut()) return;
+    DataArray *mods = SystemConfig("modifiers", "modifiers");
+    if (!mods) return;
+    static Symbol mod_doublespeed("mod_doublespeed");
+    static Symbol use_save_value("use_save_value");
+    static Symbol save_value("save_value");
+    for (int i = 1; i < mods->Size(); i++) {
+        if (mods->Node(i).Type() != kDataArray) continue;
+        DataArray *m = mods->Array(i);
+        if (m->Size() < 1 || m->Node(0).Type() != kDataSymbol || m->Sym(0) != mod_doublespeed)
+            continue;
+        // Only a saved value can be used; without save_value nothing is stored.
+        if (m->Contains(DataNode(save_value)) && !m->Contains(DataNode(use_save_value))) {
+            m->Insert(m->Size(), DataNode(use_save_value));
+            printf("rb3-app: breakneck: mod_doublespeed now restores its saved value "
+                   "(use_save_value added)\n");
+            fflush(stdout);
+        }
+        return;
+    }
+}
+
+void Rb3AppApplyBreakneckDefault() { // ring: native-real
+    if (Rb3AppBreakneckOptedOut()) {
+        printf("rb3-app: breakneck default: off (RB3_APP_BREAKNECK=0, retail behaviour)\n");
+        fflush(stdout);
+        return;
+    }
+    if (!TheModifierMgr) return;
+    static Symbol mod_doublespeed("mod_doublespeed");
+    Modifier *mod = TheModifierMgr->GetModifier(mod_doublespeed, false);
+    if (!mod) return;
+    if (Rb3NativeTitleContentIsDeluxe()) {
+        char path[4096];
+        struct stat st;
+        if (Rb3NativeGamePath("GAME:/dx_settings.dta", false, path, sizeof path)
+            && stat(path, &st) == 0) {
+            printf("rb3-app: breakneck default: skipped, Deluxe settings exist (%s); its "
+                   "track speeds are the saved choice\n", path);
+            fflush(stdout);
+            return;
+        }
+    }
+    mod->SetDefaultEnabled(true);
+    printf("rb3-app: breakneck default: mod_doublespeed on (a saved value still wins; "
+           "RB3_APP_BREAKNECK=0 to opt out)\n");
+    fflush(stdout);
 }
 
 // Retail: WebSvcMgrCurl.cpp binds TheWebSvcMgr to the curl web-service
