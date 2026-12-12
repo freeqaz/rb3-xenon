@@ -296,32 +296,37 @@ bool Rb3NativeGamePath(const char *path, bool forWrite, char *out, size_t capaci
 
 // Breakneck Speed (mod_doublespeed, TrackPanelDirBase::UpdateTrackSpeed's 1.5x
 // scroll factor) is ON by default in rb3-app (owner, 2026-12-12). A default,
-// not a force: a stored choice wins. rb3_app_gates.cpp's ModifierMgr::Init
-// wrapper calls the two functions below around the constructor.
+// not a force: a stored choice wins.
 //
 // TU5: retail's config/modifiers.dtb has `(mod_doublespeed save_value)` with
 //   no `use_save_value`, so ModifierMgr::Save writes the bool into the
 //   profile's global options but ModifierMgr::Load reads it and drops it:
 //   on a console Breakneck is off at every boot, whatever was saved. To let
-//   a stored choice win, the first function adds `use_save_value` to that one
-//   entry before the constructor reads the list (the save LAYOUT depends on
-//   `save_value` only, so saves stay byte-compatible both ways). The second
-//   sets the starting value after the constructor, before any save is read;
-//   ProfileMgr::LoadGlobalOptions -> ModifierMgr::Load then overwrites it
-//   with the stored bool. A fresh save therefore starts on; a save written
-//   before this change stores what that session had (off unless the player
-//   turned it on) and keeps it; turning it off in the modifier screen marks
-//   the global options dirty (ToggleModifierEnabled, use_save_value) and is
-//   stored and kept.
-// Deluxe: Deluxe's modifiers.dta already has `save_value use_save_value`,
-//   and Deluxe has no Breakneck modifier of its own: main_hub's dx_correct_bns
+//   a stored choice win, rb3_app_gates.cpp's ModifierMgr::Init wrapper calls
+//   Rb3AppBreakneckBeforeModifierMgrInit, which adds `use_save_value` to that
+//   one entry before the constructor reads the list (the save LAYOUT depends
+//   on `save_value` only, so saves stay byte-compatible both ways), then
+//   Rb3AppApplyBreakneckDefault, which sets the starting value before any save
+//   is read; ProfileMgr::LoadGlobalOptions -> ModifierMgr::Load then
+//   overwrites it with the stored bool. A fresh save therefore starts on; a
+//   save written before this change stores what that session had (off unless
+//   the player turned it on) and keeps it; turning it off in the modifier
+//   screen marks the global options dirty (ToggleModifierEnabled,
+//   use_save_value) and is stored and kept.
+// Deluxe: Deluxe has no Breakneck modifier. Its own track speeds
+//   ($trackspeed_<inst>, saved in GAME:/dx_settings.dta, set in the overshell
+//   Track Speeds menu) replace it, and main_hub's dx_correct_bns
 //   (ui/main/main_hub.dta) turns an active mod_doublespeed off and multiplies
-//   every $trackspeed_<inst> by 1.5 (dx_fixup_bns), then writes
-//   dx_settings.dta; Deluxe's track speed menu is the off switch. So the
-//   default applies only while Deluxe has NO dx_settings.dta (a fresh Deluxe
-//   save): once the file exists its track speeds are the saved choice, and
-//   re-enabling the modifier on every boot would compound them
-//   (1.5 -> 2.25 -> capped 2.5).
+//   every track speed by 1.5 (dx_fixup_bns). Turning the modifier on here
+//   would reach that path, and dx_correct_bns writes dx_settings.dta before
+//   dx_check_first_time looks for it, which skips Deluxe's first-run
+//   dx_welcome_screen (measured). So under Deluxe the modifier is left alone
+//   and Rb3AppApplyBreakneckDeluxeDefault (main_app.cpp, right after App::App,
+//   when dx_ui_init has set the track speeds to their 1.0 defaults and nothing
+//   has written dx_settings.dta yet) applies dx_fixup_bns to the seven track
+//   speeds itself -- the state dx_correct_bns would leave -- only when no
+//   dx_settings.dta exists. Deluxe then saves those values like any other
+//   setting, and from the next boot on the file is the stored choice.
 // RB3_APP_BREAKNECK=0 restores retail: no default, no use_save_value.
 static bool Rb3AppBreakneckOptedOut() {
     const char *env = std::getenv("RB3_APP_BREAKNECK");
@@ -362,19 +367,54 @@ void Rb3AppApplyBreakneckDefault() { // ring: native-real
     Modifier *mod = TheModifierMgr->GetModifier(mod_doublespeed, false);
     if (!mod) return;
     if (Rb3NativeTitleContentIsDeluxe()) {
-        char path[4096];
-        struct stat st;
-        if (Rb3NativeGamePath("GAME:/dx_settings.dta", false, path, sizeof path)
-            && stat(path, &st) == 0) {
-            printf("rb3-app: breakneck default: skipped, Deluxe settings exist (%s); its "
-                   "track speeds are the saved choice\n", path);
-            fflush(stdout);
-            return;
-        }
+        printf("rb3-app: breakneck default: Deluxe mounted, mod_doublespeed left alone (applied "
+               "as Deluxe track speeds after App::App)\n");
+        fflush(stdout);
+        return;
     }
     mod->SetDefaultEnabled(true);
     printf("rb3-app: breakneck default: mod_doublespeed on (a saved value still wins; "
            "RB3_APP_BREAKNECK=0 to opt out)\n");
+    fflush(stdout);
+}
+
+// Deluxe's dx_fixup_bns (dx/ui/dx_funcs.dta): speed * 1.5 on a 0.05 grid,
+// capped at 2.5, as dx_correct_bns applies it to each instrument.
+static float Rb3AppDxFixupBns(float speed) {
+    speed = speed * 20.0f * 1.5f;
+    if (speed > 250.0f) speed = 250.0f;
+    return (float)(int)(speed + 0.5f) / 20.0f;
+}
+
+void Rb3AppApplyBreakneckDeluxeDefault() { // ring: native-real
+    if (Rb3AppBreakneckOptedOut() || !Rb3NativeTitleContentIsDeluxe()) return;
+    char path[4096];
+    struct stat st;
+    if (!Rb3NativeGamePath("GAME:/dx_settings.dta", false, path, sizeof path)) return;
+    if (stat(path, &st) == 0) {
+        printf("rb3-app: breakneck default: skipped, Deluxe settings exist (%s); its track "
+               "speeds are the saved choice\n", path);
+        fflush(stdout);
+        return;
+    }
+    // The order and names of dx_correct_bns's foreach.
+    static const char *const kInst[] = {"guitar", "bass", "drum", "keys",
+                                        "real_keys", "real_guitar", "real_bass"};
+    char line[512];
+    int n = snprintf(line, sizeof line, "rb3-app: breakneck default: Deluxe track speeds");
+    for (const char *inst : kInst) {
+        std::string name = std::string("trackspeed_") + inst;
+        DataNode &var = DataVariable(Symbol(name.c_str()));
+        float cur;
+        if (var.Type() == kDataFloat) cur = var.Float();
+        else if (var.Type() == kDataInt) cur = (float)var.Int();
+        else continue; // not a Deluxe build that defines it
+        float next = Rb3AppDxFixupBns(cur);
+        var = DataNode(next);
+        if (n < (int)sizeof line - 48)
+            n += snprintf(line + n, sizeof line - n, " %s %.2f->%.2f", inst, cur, next);
+    }
+    printf("%s (no dx_settings.dta yet)\n", line);
     fflush(stdout);
 }
 
