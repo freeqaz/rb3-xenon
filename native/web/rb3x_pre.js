@@ -21,6 +21,12 @@
     RB3_TITLE_UPDATE_DIR: '/tu5',
     RB3_CONTENT_DIR: '/content',
     RB3_APP_SECONDS: '0',
+    // A visitor gets the game: App::Run with no frame cap. Without these the
+    // bare URL constructed the app and stopped on a blank canvas, and
+    // RB3_APP_RUN=1 alone stopped after the desktop default of 300 frames.
+    // ?env=RB3_APP_RUN=0 gives the construct-only check, ?env=RB3_APP_FRAMES=N a cap.
+    RB3_APP_RUN: '1',
+    RB3_APP_FRAMES: '0',
     // No web route serves the movies' .webm sidecars yet, so movies are off
     // (the native movies-off model: each ends on its first poll). ?env=RB3_APP_MOVIES=1 tries them.
     RB3_APP_MOVIES: '0',

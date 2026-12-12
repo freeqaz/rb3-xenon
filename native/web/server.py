@@ -83,6 +83,16 @@ def cache_control(path, query):
     return 'no-cache'
 
 
+
+def page_file(name):
+    """A page file from the DEPLOYED build dir when build.sh put one there, else
+    from this source tree (a dev server pointed at a bare build dir). The page
+    must come from the build: served from the git tree, a merge into the checkout
+    changed the live page under an old build and an old server process (2026-12-12:
+    two 404s per load until the rebuild)."""
+    deployed = os.path.join(BUILD, name)
+    return deployed if os.path.isfile(deployed) else os.path.join(HERE, name)
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -132,9 +142,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == '/api/version':
             return self.send_bytes(200, json.dumps({'version': build_version()}).encode(), 'application/json')
         if path in ('/', '/index.html'):
-            return self.send_file(os.path.join(HERE, 'index.html'))
+            return self.send_file(page_file('index.html'))
         if path in ('/rb3x_pre.js', '/guitar-webusb.js'):
-            return self.send_file(os.path.join(HERE, path[1:]))
+            return self.send_file(page_file(path[1:]))
         if path == '/audio-worklet.js':  # the engine loads it relative to the page
             return self.send_file(os.path.join(BUILD, 'audio-worklet.js'))
         for pre in ('/release/', '/debug/'):  # index.html asks release/ or debug/
