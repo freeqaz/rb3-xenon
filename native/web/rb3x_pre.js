@@ -110,6 +110,7 @@
             }).then(function (ab) {
               FS.writeFile(path, new Uint8Array(ab));
               nFetched++; nBytes += ab.byteLength;
+              Module.rb3xStaging = { files: nFetched, of: jobs.length, bytes: nBytes };
             }));
           }
         });
@@ -257,8 +258,26 @@
         .then(function (b) { return WebAssembly.instantiate(b, imports); })
         .then(function (res) { successCallback(res.instance, res.module); });
     }
+    // Download progress for the page's loading overlay (slice 8): a clone of the
+    // response is read only to count bytes, so instantiateStreaming still gets the
+    // original Response (its URL and the HTTP cache entry, which V8's compiled-code
+    // cache is keyed on). Bytes are the DECODED body; the page knows the decoded
+    // size from api/version (wasm_bytes) when the server sends it.
+    function counted(resp) {
+      try {
+        var prog = Module.rb3xWasmProgress = { got: 0, done: false, status: resp.status };
+        if (resp.ok && resp.body && typeof resp.clone === 'function') {
+          var rd = resp.clone().body.getReader();
+          (function pump() { rd.read().then(function (r) {
+            if (r.done) { prog.done = true; return; }
+            prog.got += r.value.byteLength; pump();
+          }, function () { prog.done = true; }); })();
+        }
+      } catch (e) {}
+      return resp;
+    }
     var p = (typeof WebAssembly.instantiateStreaming === 'function')
-      ? WebAssembly.instantiateStreaming(fetch(wasmPath), imports)
+      ? WebAssembly.instantiateStreaming(fetch(wasmPath).then(counted), imports)
           .then(function (res) { successCallback(res.instance, res.module); })
           .catch(function (err) {
             console.warn('[rb3x-pre] instantiateStreaming failed (' + err + '); arrayBuffer fallback');

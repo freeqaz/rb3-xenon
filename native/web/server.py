@@ -9,7 +9,8 @@ the retail .ark archives by HTTP Range instead of loading 5.5 GB into memory.
   /data/<mount>/<path>   a data root, Range-capable (206), e.g. /data/disc/gen/main_xbox_3.ark
   /zdata/<mount>/<path>?o=&n=  that byte range as a whole gzip-encoded 200 (the ark reader's chunks)
   /api/manifest          JSON {mount: [[relpath, size, mtime], ...]} of every data root
-  /api/version           JSON {version}: the release build's cache-bust token
+  /api/version           JSON {version, wasm_bytes, debug_wasm_bytes}: the release build's cache-bust
+                         token and the decoded wasm sizes (loading progress)
 
 Caching (slice 6, rb3's policy plus the data): /release/* and /data/* with a ?v= token are
 `immutable` for a year (index.html stamps release URLs with /api/version, rb3x_pre.js stamps
@@ -71,6 +72,17 @@ def build_version():
                 parts.append('%x%x' % (st.st_mtime_ns // 1000000, st.st_size))
                 break
     return '-'.join(parts) or 'nobuild'
+
+
+def version_info():
+    # The decoded wasm sizes let the page's loading overlay show download progress as a
+    # fraction (the body arrives br/gzip-encoded, so Content-Length is not that size).
+    info = {'version': build_version()}
+    for key, sub in (('wasm_bytes', 'release'), ('debug_wasm_bytes', 'debug')):
+        f = os.path.join(BUILD, sub, 'rb3-app.wasm')
+        if os.path.isfile(f):
+            info[key] = os.path.getsize(f)
+    return info
 
 
 def cache_control(path, query):
@@ -140,7 +152,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == '/api/manifest':
             return self.send_bytes(200, json.dumps(manifest()).encode(), 'application/json', 'no-cache')
         if path == '/api/version':
-            return self.send_bytes(200, json.dumps({'version': build_version()}).encode(), 'application/json')
+            return self.send_bytes(200, json.dumps(version_info()).encode(), 'application/json')
         if path in ('/', '/index.html'):
             return self.send_file(page_file('index.html'))
         if path in ('/rb3x_pre.js', '/guitar-webusb.js'):
