@@ -9,17 +9,39 @@ canvas{width:1280px;max-width:100vw;aspect-ratio:16/9;display:block}</style></he
 // The canvas id is the engine default MILO_WEB_CANVAS_SELECTOR (#milo-canvas): GpuDevice_Web.cpp sits in libmilo-engine.a, so a per-target selector does not reach it.
 window.rb3xLog = [];
 var rb3xBuildDir = new URLSearchParams(location.search).get('debug') === 'true' ? 'debug/' : 'release/';
+var rb3xBuildQ = ''; // ?v=<token> on release URLs, set from api/version below
 var Module = {
   canvas: document.getElementById("milo-canvas"),
   // release/ (default) or ?debug=true -> debug/, relative to the page so the
   // app can be served under a sub-path (e.g. /rb3/xenon/); the dev server maps
   // both to its --build dir, scripts/web/build.sh deploys both.
-  locateFile: function (p) { return rb3xBuildDir + p; },
+  locateFile: function (p) { return rb3xBuildDir + p + rb3xBuildQ; },
   print: function (t) { window.rb3xLog.push(t); console.log(t); },
   printErr: function (t) { window.rb3xLog.push(t); console.warn(t); },
   onAbort: function (w) { console.error('ABORT ' + w); },
   onExit: function (c) { console.log('[rb3x] exit ' + c); window.rb3xExit = c; },
 };
 </script>
-<script>document.write('<script src="' + rb3xBuildDir + 'rb3-app.js"><\/script>');</script>
+<!-- Xbox 360 guitar over WebUSB (the Wii web build's module, ../rb3 native/web/guitar-webusb.js):
+     where the OS has no XInput driver (macOS) it claims the guitar and appends a synthetic standard
+     Gamepad, which rb3xReadPads (rb3x_pre.js) seats as a guitar. No-op without navigator.usb. -->
+<script src="guitar-webusb.js"></script>
+<script>
+// Load time (slice 6). release/ is served `immutable` for a year when its URL carries
+// ?v=<token>; api/version (no-store) names the deployed release build, so a rebuild is a
+// new URL and is fetched once, and every other visit takes rb3-app.js/.wasm (and V8's
+// compiled code) from the browser cache. debug/ is no-store and never stamped.
+(function () {
+  var load = function () {
+    var sc = document.createElement('script');
+    sc.src = rb3xBuildDir + 'rb3-app.js' + rb3xBuildQ;
+    document.body.appendChild(sc);
+  };
+  if (rb3xBuildDir !== 'release/') return load();
+  fetch('api/version', { cache: 'no-store' }).then(function (r) { return r.json(); })
+    .then(function (j) { if (j && j.version) rb3xBuildQ = '?v=' + encodeURIComponent(j.version); console.log('[rb3x] build ' + (j && j.version)); })
+    .catch(function (e) { console.warn('[rb3x] api/version failed, loading unstamped (revalidated): ' + e); })
+    .then(load);
+})();
+</script>
 </body></html>

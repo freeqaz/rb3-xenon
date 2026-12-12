@@ -49,6 +49,23 @@
     var t0 = performance.now();
     (async function () {
       var man = await (await fetch('api/manifest', { cache: 'no-store' })).json();
+      // Slice 6: each data URL is stamped with the file's mtime from the manifest
+      // (?v=), which the server answers `immutable`: a repeat visit takes the small
+      // files from the HTTP cache with no request, and rb3xArkFetch keys its
+      // persistent chunk cache on the same stamp, so a replaced file is a new key.
+      Module.__rb3xVer = {}; Module.__rb3xSize = {};
+      for (var mnt in man) man[mnt].forEach(function (ent) {
+        var u = 'data/' + mnt + '/' + ent[0];
+        Module.__rb3xVer[u] = ent[2] !== undefined ? String(ent[2]) : '';
+        Module.__rb3xSize[u] = ent[1];
+      });
+      if (navigator.storage && navigator.storage.persist) {
+        navigator.storage.persist().then(function (ok) {
+          return navigator.storage.estimate().then(function (e) {
+            console.log('[rb3x-pre] storage persist=' + ok + ' usage=' + Math.round(e.usage / 1048576) + ' MiB quota=' + Math.round(e.quota / 1048576) + ' MiB');
+          });
+        }).catch(function () {});
+      }
       var nFetched = 0, nBytes = 0, nRemote = 0, jobs = [];
       // Saves: RB3_CONTENT_DIR=/content (xdk_shims.cpp's host content store)
       // is an IDBFS mount, loaded from IndexedDB before main and written back
@@ -80,7 +97,8 @@
             FS.writeFile(path, new Uint8Array(0));
             nRemote++;
           } else {
-            jobs.push(fetch('data/' + mount + '/' + rel, { cache: 'no-store' }).then(function (r) {
+            var u = 'data/' + mount + '/' + rel, v = Module.__rb3xVer[u];
+            jobs.push(fetch(v ? u + '?v=' + v : u).then(function (r) {
               if (!r.ok) throw new Error(path + ' HTTP ' + r.status);
               return r.arrayBuffer();
             }).then(function (ab) {
@@ -243,5 +261,126 @@
       : viaArrayBuffer();
     p.catch(function (err) { console.error('[rb3x-pre] instantiateWasm failed: ' + err); });
     return {}; // exports arrive through successCallback
+  };
+})();
+
+// Gamepad API controllers (lane rbx-web6), the JS half of rb3_app_joypad.cpp's
+// ReadWebGamepads: called once per joypad poll with (int32 ptr, float32 ptr, n pads).
+// Writes, per pad: ints[2p] = kind (0 none, 1 gamepad, 6 guitar), ints[2p+1] =
+// JoypadButton bits; floats[6p..6p+5] = LX LY RX RY LT RT. Returns the bits the
+// engine's own web read put into pad 0 from getGamepads()[0] (its standard map),
+// so the C++ side can take them back out of the keyboard's pad.
+// Classification and guitar families are the Wii web build's
+// (../rb3 native/src/rb3_joypad_native.cpp InitWebGuitar); window.rb3GuitarMap
+// overrides family fields. A Gamepad keeps its pad (seat) until it disconnects;
+// a new one takes the lowest free pad. window.rb3xPads() shows the seats.
+// Where the ark bytes went (slice 6): per file, chunks from the network and from the
+// persistent cache, and how much of the fetched chunks was actually read (4 KiB pages).
+Module.rb3xArkReport = function () {
+  var st = Module.__rb3xArk, out = {};
+  if (!st) return out;
+  for (var u in st.files) {
+    var f = st.files[u], pages = 0, chunksRead = 0;
+    for (var c in f.used) { chunksRead++; for (var i = 0; i < 256; i++) pages += f.used[c][i]; }
+    out[u.split('/').pop()] = { netChunks: f.net.length, pcChunks: f.pc, chunksRead: chunksRead,
+                                readMiB: +(pages * 4096 / 1048576).toFixed(2), net: f.net.slice() };
+  }
+  return out;
+};
+
+(function () {
+  var FAM = {
+    // Xbox 360 RB guitar via xpad / guitar-webusb.js's synthetic pad: standard mapping.
+    xinput_rb: { green: 0, red: 1, yellow: 3, blue: 2, orange: 4, start: 9, select: 8,
+                 strumMode: 'buttons', whammyAxis: 2, tiltAxis: 3, tiltThreshold: 0.5, tiltButton: null },
+    // PS3/Wii RB dongle (12ba:0100) and PS3 GH guitars: HID hat strum on axes[9].
+    ps3wii_rb: { green: 1, red: 2, yellow: 0, blue: 3, orange: 4, start: 9, select: 8,
+                 strumMode: 'hat', hatAxis: 9, whammyAxis: 0, tiltAxis: null, tiltThreshold: 0.5, tiltButton: 5 },
+  };
+  FAM.gh_ps3 = FAM.ps3wii_rb;
+  // Gamepad standard button i -> JoypadButton bit (the engine's GetWebGamepadButtons /
+  // rb3-app's GamepadButtons): A=kPad_X(6) B=Circle(5) X=Square(7) Y=Tri(4) LB=L1(2)
+  // RB=R1(3) Back=Select(8) Start(11) L3(9) R3(10) DUp(12) DDown(14) DLeft(15) DRight(13).
+  var STD = [6, 5, 7, 4, 2, 3, -1, -1, 8, 11, 9, 10, 12, 14, 15, 13];
+  var slots = {};
+  var pb = function (b, i) { return i !== null && i !== undefined && b[i] && b[i].pressed; };
+  var classify = function (gp) {
+    var id = (gp.id || '').toLowerCase();
+    if (/guitar|harmonix|santroller/.test(id) || /12ba|1bad|0738|1430/.test(id))
+      return gp.mapping === 'standard' ? 'xinput_rb' : (/1430|guitar hero/.test(id) ? 'gh_ps3' : 'ps3wii_rb');
+    return '';
+  };
+  var stdBits = function (gp) {
+    var b = gp.buttons, m = 0;
+    for (var i = 0; i < 16; i++) if (STD[i] >= 0 && pb(b, i)) m |= 1 << STD[i];
+    if (b[6] && b[6].value > 0.3) m |= 1 << 0; // LT -> kPad_L2
+    if (b[7] && b[7].value > 0.3) m |= 1 << 1; // RT -> kPad_R2
+    return m;
+  };
+  var hat = function (v) { // Chrome's 8-way hat axis: -1 up .. clockwise .. 1 up-left; neutral > 1
+    if (!(v >= -1.01 && v <= 1.01)) return {};
+    var s = Math.round((v + 1) * 3.5);
+    return { up: s === 0 || s === 1 || s === 7, right: s >= 1 && s <= 3, down: s >= 3 && s <= 5, left: s >= 5 && s <= 7 };
+  };
+  window.rb3xPads = function () { return JSON.parse(JSON.stringify(slots)); };
+  window.rb3xReadPads = function (intsPtr, floatsPtr, n) {
+    var I = intsPtr >> 2, Fl = floatsPtr >> 2;
+    for (var s = 0; s < n; s++) { HEAP32[I + 2 * s] = 0; HEAP32[I + 2 * s + 1] = 0; for (var j = 0; j < 6; j++) HEAPF32[Fl + 6 * s + j] = 0; }
+    var pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    var engine0 = (pads[0] && pads[0].connected) ? stdBits(pads[0]) : 0;
+    var seen = {};
+    for (var i = 0; i < pads.length; i++) {
+      var gp = pads[i];
+      if (!gp || !gp.connected) continue;
+      var key = gp.index + '|' + gp.id, famName = classify(gp);
+      seen[key] = 1;
+      var slot = slots[key] ? slots[key].pad : undefined;
+      if (slot === undefined) {
+        var used = {};
+        for (var k in slots) used[slots[k].pad] = 1;
+        for (slot = 0; slot < n && used[slot]; slot++);
+        if (slot >= n) continue; // every pad is taken
+        slots[key] = { pad: slot, kind: famName ? 'guitar (' + famName + ')' : 'gamepad' };
+        console.log('[rb3x-pad] "' + gp.id + '" (index ' + gp.index + ', mapping "' + gp.mapping + '") -> pad ' + slot + ' as ' + slots[key].kind);
+      }
+      var b = gp.buttons, a = gp.axes, m = 0, f = Fl + 6 * slot;
+      if (!famName) {
+        m = stdBits(gp);
+        for (var x = 0; x < 4; x++) HEAPF32[f + x] = a.length > x ? a[x] : 0;
+        HEAPF32[f + 4] = b[6] ? b[6].value : 0;
+        HEAPF32[f + 5] = b[7] ? b[7].value : 0;
+        HEAP32[I + 2 * slot] = 1;
+      } else {
+        var fam = FAM[famName];
+        if (window.rb3GuitarMap) { var o = {}; for (var k1 in fam) o[k1] = fam[k1]; for (var k2 in window.rb3GuitarMap) o[k2] = window.rb3GuitarMap[k2]; fam = o; }
+        // ReadCrkdGuitar's layout: frets on Xbox A(6) B(5) Y(4) X(7) LB(2).
+        if (pb(b, fam.green)) m |= 1 << 6;
+        if (pb(b, fam.red)) m |= 1 << 5;
+        if (pb(b, fam.yellow)) m |= 1 << 4;
+        if (pb(b, fam.blue)) m |= 1 << 7;
+        if (pb(b, fam.orange)) m |= 1 << 2;
+        if (pb(b, fam.select)) m |= 1 << 8;
+        if (pb(b, fam.start)) m |= 1 << 11;
+        var d = fam.strumMode === 'hat' ? hat(a.length > fam.hatAxis ? a[fam.hatAxis] : 2)
+                                        : { up: pb(b, 12), down: pb(b, 13), left: pb(b, 14), right: pb(b, 15) };
+        if (d.up) m |= 1 << 12;
+        if (d.down) m |= 1 << 14;
+        if (d.left) m |= 1 << 15;
+        if (d.right) m |= 1 << 13;
+        var w = (fam.whammyAxis !== null && a.length > fam.whammyAxis) ? (a[fam.whammyAxis] + 1) / 2 : 0;
+        if (fam.whammyInvert) w = 1 - w;
+        w = w < 0 ? 0 : (w > 1 ? 1 : w);
+        var tilt = pb(b, fam.tiltButton) ||
+                   (fam.tiltAxis !== null && a.length > fam.tiltAxis && a[fam.tiltAxis] > (fam.tiltThreshold || 0.5));
+        HEAPF32[f + 1] = -w;          // LY = -whammy
+        HEAPF32[f + 2] = 2 * w - 1;   // RX: traditional_whammy_val, rests at -1
+        HEAPF32[f + 3] = tilt ? -1 : 0; // RY: tilt
+        HEAP32[I + 2 * slot] = 6;
+      }
+      HEAP32[I + 2 * slot + 1] = m;
+      slots[key].bits = m;
+    }
+    for (var k3 in slots) if (!seen[k3]) { console.log('[rb3x-pad] "' + k3 + '" disconnected, pad ' + slots[k3].pad + ' is free'); delete slots[k3]; }
+    return engine0;
   };
 })();

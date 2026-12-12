@@ -683,8 +683,15 @@ static_assert(kPad_Xbox_A == 6 && kPad_Xbox_B == 5 && kPad_Xbox_Y == 4 && kPad_X
               "web keyboard guitar bit table");
 
 // Returns the guitar bits held or tapped since the last call; *wasd gets the
-// D-pad bits that W A S D (held) put into the engine's map.
-unsigned ReadWebGuitarKeys(unsigned *wasd) {
+// D-pad bits that W A S D (held) put into the engine's map; *menuTap the engine-map
+// bits (window._dc3Keys) set by a key pressed since the last call. The engine's map
+// is level-only: a tap that goes down and up between two polls never reaches the
+// game, and a poll can be seconds apart while an ark read waits on a slow link
+// (slice 6: the throttled title screen lost its Space). This listener runs after
+// the engine's (both capture phase, registered later), so it sees the bit it set; it
+// latches only the bits this keydown added, and never W A S D's (on a guitar's
+// gameplay screen those D-pad bits are dropped, and a latched one would strum).
+unsigned ReadWebGuitarKeys(unsigned *wasd, unsigned *menuTap) {
     static bool installed = false;
     if (!installed) {
         installed = true;
@@ -701,23 +708,34 @@ unsigned ReadWebGuitarKeys(unsigned *wasd) {
             window._rb3xGtrHeld = 0; window._rb3xGtrTap = 0; window._rb3xWasd = 0;
             window._rb3xGtrCodes = new Object();
             window._rb3xWasdCodes = new Object();
+            window._rb3xMenuTap = 0; window._rb3xLastKeys = 0;
             document.addEventListener('keydown', function(e) {
+                var now = window._dc3Keys || 0;
+                if (!w[e.code]) window._rb3xMenuTap |= now & ~window._rb3xLastKeys;
+                window._rb3xLastKeys = now;
                 if (e.ctrlKey || e.altKey || e.metaKey) return;
                 if (m[e.code]) { window._rb3xGtrCodes[e.code] = m[e.code]; window._rb3xGtrTap |= m[e.code]; }
                 if (w[e.code]) window._rb3xWasdCodes[e.code] = w[e.code];
             }, true);
             document.addEventListener('keyup', function(e) {
+                window._rb3xLastKeys = window._dc3Keys || 0;
                 delete window._rb3xGtrCodes[e.code];
                 delete window._rb3xWasdCodes[e.code];
             }, true);
         });
-        printf("rb3-app joypad: web keyboard is pad 0 (XInput subtype %d); frets 1-5 / ASDFG, strum J/K\n",
+        printf("rb3-app joypad: web keyboard guitar keys (XInput subtype %d): frets 1-5 / ASDFG, strum J/K; "
+               "Gamepad API pads take their own pads\n",
                (int)KeyboardSubType());
         fflush(stdout);
     }
     *wasd = (unsigned)EM_ASM_INT({
         var b = 0;
         for (var k in window._rb3xWasdCodes) b |= window._rb3xWasdCodes[k];
+        return b;
+    });
+    *menuTap = (unsigned)EM_ASM_INT({
+        var b = window._rb3xMenuTap;
+        window._rb3xMenuTap = 0;
         return b;
     });
     return (unsigned)EM_ASM_INT({
@@ -732,6 +750,82 @@ bool OnGameplayScreen() {
     if (!TheUI || !TheUI->CurrentScreen()) return false;
     const char *screen = TheUI->CurrentScreen()->Name();
     return !strcmp(screen, "game_screen") || !strcmp(screen, "practice_game_screen");
+}
+
+// Gamepad API controllers in the browser (lane rbx-web6, 2026-12-12), modelled on
+// the native window: every controller owns a pad of its own and the keyboard sits
+// on the first pad no controller owns (ChooseKeyboardPad's rule: a controller
+// always wins, the keyboard never moves back down). A controller keeps its seat:
+// the first time a Gamepad (index + id) is seen it takes the lowest free pad, and
+// it frees that pad when it disconnects. Classification and the guitar families
+// are the Wii web build's (../rb3 native/src/rb3_joypad_native.cpp InitWebGuitar):
+// an id naming a guitar (guitar / harmonix / santroller / 12ba / 1bad / 0738 /
+// 1430) is a guitar, `xinput_rb` with the standard mapping (an Xbox 360 guitar via
+// xpad, or guitar-webusb.js's synthetic pad), else `gh_ps3` / `ps3wii_rb` (HID hat
+// strum). window.rb3GuitarMap overrides family fields, as on the Wii build. The
+// JS half (classification, families, seats) is rb3xReadPads in rb3x_pre.js.
+//  - A guitar pad reports XInput subtype 6 and the CRKD guitar's state
+//    (ReadCrkdGuitar above): frets on Xbox A/B/Y/X/LB, Select (star power), Start,
+//    strum on the D-pad, whammy on LY and RX (RX rests at -1), tilt on RY.
+//  - Any other pad is a standard gamepad: the engine's GLFW / web map
+//    (GamepadButtons above), sticks and triggers, subtype RB3_APP_JOYPAD_KIND
+//    (default gamepad, as a GLFW gamepad natively).
+// Per pad: kind (0 none, 1 gamepad, 6 guitar), buttons; floats: 4 stick axes, 2 triggers.
+int gWebKind[kNumJoypads];
+int gWebInts[kNumJoypads * 2];
+float gWebFloats[kNumJoypads * 6];
+unsigned gWebPad0EngineBits; // the bits the engine ORed into pad 0 from getGamepads()[0]
+
+void ReadWebGamepads() {
+    // native/web/rb3x_pre.js rb3xReadPads: classifies and decodes every Gamepad
+    // (the JS lives there because EM_ASM's macro splits a block on bare commas).
+    gWebPad0EngineBits = (unsigned)EM_ASM_INT({
+        return window.rb3xReadPads ? window.rb3xReadPads($0, $1, $2) : 0;
+    }, gWebInts, gWebFloats, kNumJoypads);
+    for (int pad = 0; pad < kNumJoypads; pad++) {
+        if (gWebKind[pad] != gWebInts[2 * pad]) {
+            gWebKind[pad] = gWebInts[2 * pad];
+            JoypadInvalidateXinputCaps(pad);
+        }
+    }
+}
+
+// This poll's state of a pad a Gamepad API controller owns.
+void WebGamepadState(int pad, JoypadNativePadState *out) {
+    *out = JoypadNativePadState{};
+    out->connected = true;
+    out->buttons = (unsigned)gWebInts[2 * pad + 1];
+    out->hasSticks = true;
+    const float *f = &gWebFloats[6 * pad];
+    out->sticks[0][0] = f[0];
+    out->sticks[0][1] = f[1];
+    out->sticks[1][0] = f[2];
+    out->sticks[1][1] = f[3];
+    if (gWebKind[pad] == 1) {
+        out->hasTriggers = true;
+        out->triggers[0] = f[4];
+        out->triggers[1] = f[5];
+    }
+}
+
+// ChooseKeyboardPad's rule over the Gamepad API pads.
+void ChooseWebKeyboardPad() {
+    int pad = gKeyboardPad;
+    if (pad < 0 || gWebKind[pad]) {
+        pad = -1;
+        for (int p = 0; p < kNumJoypads && pad < 0; p++)
+            if (!gWebKind[p]) pad = p;
+    }
+    if (pad == gKeyboardPad) return;
+    if (pad >= 0)
+        printf("rb3-app joypad: the web keyboard is pad %d (XInput subtype %d)\n", pad,
+               (int)KeyboardSubType());
+    else
+        printf("rb3-app joypad: every pad has a controller: the web keyboard has none\n");
+    fflush(stdout);
+    if (gKeyboardPad >= 0) JoypadInvalidateXinputCaps(gKeyboardPad);
+    if (pad >= 0) JoypadInvalidateXinputCaps(pad);
+    gKeyboardPad = pad;
 }
 } // namespace
 #endif // __EMSCRIPTEN__
@@ -758,6 +852,12 @@ void JoypadPoll() {
         keyboard = ReadKeyboard(); // before the engine's pad-0 read takes the taps
     }
 #endif
+#ifdef __EMSCRIPTEN__
+    ReadWebGamepads();
+    ChooseWebKeyboardPad();
+    unsigned webWasd = 0, webEngine0 = 0, webMenuTap = 0;
+    const unsigned webGuitar = ReadWebGuitarKeys(&webWasd, &webMenuTap); // every poll: clears the latches
+#endif
     for (int pad = 0; pad < kNumJoypads; pad++) {
         JoypadNativeSourceRead(pad, &gPad[pad]);
 #if defined(__APPLE__) || defined(__linux__)
@@ -778,12 +878,19 @@ void JoypadPoll() {
         }
 #endif
 #ifdef __EMSCRIPTEN__
-        if (pad == 0) {
-            gKeyboardPad = 0;
-            unsigned wasd = 0;
-            const unsigned guitar = ReadWebGuitarKeys(&wasd);
+        // The engine's pad 0 is the web keyboard ORed with getGamepads()[0] (and
+        // any scripted presses); every pad is rebuilt here from its own source.
+        if (pad == 0) webEngine0 = gPad[0].buttons & ~gWebPad0EngineBits;
+        if (gWebKind[pad]) {
+            WebGamepadState(pad, &gPad[pad]);
+        } else if (pad == gKeyboardPad) {
+            gPad[pad] = JoypadNativePadState{};
+            gPad[pad].connected = true;
+            gPad[pad].buttons = webEngine0 | webMenuTap;
             if (KeyboardSubType() == 6 && OnGameplayScreen())
-                gPad[0].buttons = (gPad[0].buttons & ~wasd) | guitar;
+                gPad[pad].buttons = (gPad[pad].buttons & ~webWasd) | webGuitar;
+        } else {
+            gPad[pad] = JoypadNativePadState{};
         }
 #endif
         if (gExtra[pad].on) { // RB3_APP_EXTRA_PADS: this pad is its own script's
@@ -930,6 +1037,9 @@ BYTE SubTypeOf(int pad) {
 #ifdef __linux__
     if (pad >= 0 && pad < kNumJoypads && gDrumActive[pad]) return 8;
 #endif
+#ifdef __EMSCRIPTEN__
+    if (pad >= 0 && pad < kNumJoypads && gWebKind[pad] == 6) return 6; // a Gamepad API guitar
+#endif
 #if defined(__APPLE__) || defined(__linux__) || defined(__EMSCRIPTEN__)
     if (IsKeyboardPad(pad)) return KeyboardSubType();
 #endif
@@ -942,6 +1052,9 @@ BYTE SubTypeOf(int pad) {
 bool NativeSourceConnected(int pad) {
 #if defined(__APPLE__) || defined(__linux__)
     if (gNativeWindow) return IsKeyboardPad(pad) || glfwJoystickIsGamepad(pad) == GLFW_TRUE;
+#endif
+#ifdef __EMSCRIPTEN__
+    return IsKeyboardPad(pad) || (pad >= 0 && pad < kNumJoypads && gWebKind[pad] != 0);
 #endif
     return JoypadNativeSourceConnected(pad);
 }

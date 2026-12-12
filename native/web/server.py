@@ -7,7 +7,15 @@ the retail .ark archives by HTTP Range instead of loading 5.5 GB into memory.
   /                      page (native/web/index.html, rb3x_pre.js)
   /build/<f>             the build dir (rb3-app.js, rb3-app.wasm, audio-worklet.js)
   /data/<mount>/<path>   a data root, Range-capable (206), e.g. /data/disc/gen/main_xbox_3.ark
-  /api/manifest          JSON {mount: [[relpath, size], ...]} of every data root
+  /zdata/<mount>/<path>?o=&n=  that byte range as a whole gzip-encoded 200 (the ark reader's chunks)
+  /api/manifest          JSON {mount: [[relpath, size, mtime], ...]} of every data root
+  /api/version           JSON {version}: the release build's cache-bust token
+
+Caching (slice 6, rb3's policy plus the data): /release/* and /data/* with a ?v= token are
+`immutable` for a year (index.html stamps release URLs with /api/version, rb3x_pre.js stamps
+data URLs with the file's mtime from the manifest, so a rebuilt or replaced file is a new URL);
+/debug/* and /api/version are no-store; everything else (page, pre-js, worklet, manifest,
+unstamped URLs) is `no-cache` with an ETag, so a reload revalidates with a 304.
 
 Mounts (defaults are where the native rb3-app reads them on the owner's box):
   disc = --disc (the Xbox disc tree, holds gen/main_xbox.hdr + main_xbox_N.ark)
@@ -20,7 +28,7 @@ proxy's X-Real-IP (or X-Forwarded-For) is also checked against --allow
 (default: loopback + the tailnet 100.64.0.0/10) and refused with 403 otherwise.
 Every URL the page and the wasm use is relative, so it runs under a sub-path.
 """
-import argparse, http.server, ipaddress, json, os, re, socketserver, sys, urllib.parse
+import argparse, http.server, ipaddress, json, os, re, socketserver, sys, urllib.parse, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOUNTS = {}
@@ -38,7 +46,8 @@ def manifest():
             for f in fs:
                 p = os.path.join(d, f)
                 try:
-                    files.append([os.path.relpath(p, root), os.path.getsize(p)])
+                    st = os.stat(p)
+                    files.append([os.path.relpath(p, root), st.st_size, int(st.st_mtime)])
                 except OSError:
                     pass
         files.sort()
@@ -50,6 +59,28 @@ def safe_join(root, rel):
     p = os.path.realpath(os.path.join(root, rel))
     r = os.path.realpath(root)
     return p if p == r or p.startswith(r + os.sep) else None
+
+
+def build_version():
+    # Opaque token: changes whenever the deployed release js or wasm changes.
+    parts = []
+    for f in ('rb3-app.js', 'rb3-app.wasm'):
+        for cand in (os.path.join(BUILD, 'release', f), os.path.join(BUILD, f)):
+            if os.path.isfile(cand):
+                st = os.stat(cand)
+                parts.append('%x%x' % (st.st_mtime_ns // 1000000, st.st_size))
+                break
+    return '-'.join(parts) or 'nobuild'
+
+
+def cache_control(path, query):
+    stamped = 'v' in urllib.parse.parse_qs(query)
+    if path.startswith('/debug/') or path == '/api/version':
+        return 'no-store'
+    if stamped and (path.startswith('/release/') or path.startswith('/data/') or path.startswith('/zdata/')):
+        # The URL names the content (build token / file mtime): never revalidate.
+        return 'public, max-age=31536000, immutable'
+    return 'no-cache'
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -66,11 +97,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if os.environ.get('RB3X_SERVER_QUIET') != '1':
             sys.stderr.write('%s\n' % (fmt % args))
 
-    def send_bytes(self, code, body, ctype):
+    def send_bytes(self, code, body, ctype, cache='no-store'):
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Cache-Control', cache)
         self.end_headers()
         if self.command != 'HEAD':
             self.wfile.write(body)
@@ -93,13 +124,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.client_allowed():
             return self.send_bytes(403, b'forbidden', 'text/plain')
-        path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        split = urllib.parse.urlsplit(self.path)
+        path = urllib.parse.unquote(split.path)
+        self.cache = cache_control(path, split.query)
         if path == '/api/manifest':
-            return self.send_bytes(200, json.dumps(manifest()).encode(), 'application/json')
+            return self.send_bytes(200, json.dumps(manifest()).encode(), 'application/json', 'no-cache')
+        if path == '/api/version':
+            return self.send_bytes(200, json.dumps({'version': build_version()}).encode(), 'application/json')
         if path in ('/', '/index.html'):
             return self.send_file(os.path.join(HERE, 'index.html'))
-        if path == '/rb3x_pre.js':
-            return self.send_file(os.path.join(HERE, 'rb3x_pre.js'))
+        if path in ('/rb3x_pre.js', '/guitar-webusb.js'):
+            return self.send_file(os.path.join(HERE, path[1:]))
         if path == '/audio-worklet.js':  # the engine loads it relative to the page
             return self.send_file(os.path.join(BUILD, 'audio-worklet.js'))
         for pre in ('/release/', '/debug/'):  # index.html asks release/ or debug/
@@ -113,6 +148,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith('/build/'):
             p = safe_join(BUILD, path[len('/build/'):])
             return self.send_file(p, precompressed=True) if p else self.send_bytes(403, b'no', 'text/plain')
+        m = re.match(r'^/zdata/([^/]+)/(.+)$', path)
+        if m and m.group(1) in MOUNTS:
+            # A byte range as a whole gzip-encoded 200 (?o=<offset>&n=<length>): the ark
+            # reader's 1 MiB chunks shrink ~11% (gzip -6 over the chunks read to the main
+            # hub), and a Range response cannot carry a Content-Encoding a browser undoes.
+            p = safe_join(MOUNTS[m.group(1)], m.group(2))
+            q = urllib.parse.parse_qs(split.query)
+            try:
+                off, n = int(q['o'][0]), int(q['n'][0])
+            except (KeyError, ValueError):
+                return self.send_bytes(400, b'need o and n', 'text/plain')
+            if not p or not os.path.isfile(p) or off < 0 or not 0 < n <= (16 << 20):
+                return self.send_bytes(404, b'not found', 'text/plain')
+            with open(p, 'rb') as f:
+                f.seek(off)
+                body = f.read(n)
+            gz = 'gzip' in self.headers.get('Accept-Encoding', '')
+            if gz:
+                c = zlib.compressobj(6, zlib.DEFLATED, 31)
+                body = c.compress(body) + c.flush()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', self.cache)
+            self.send_header('Vary', 'Accept-Encoding')
+            if gz:
+                self.send_header('Content-Encoding', 'gzip')
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(body)
+            return
         m = re.match(r'^/data/([^/]+)/(.+)$', path)
         if m and m.group(1) in MOUNTS:
             p = safe_join(MOUNTS[m.group(1)], m.group(2))
@@ -133,7 +199,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if enc in accept and os.path.isfile(p + ext):
                     p, encoding = p + ext, enc
                     break
-        size = os.path.getsize(p)
+        st = os.stat(p)
+        size = st.st_size
+        # Validator: the served file's mtime + size (a .br/.gz variant is its own file).
+        etag = '"%x-%x"' % (st.st_mtime_ns // 1000000, size)
+        if etag in [t.strip() for t in self.headers.get('If-None-Match', '').split(',')]:
+            self.send_response(304)
+            self.send_header('ETag', etag)
+            self.send_header('Cache-Control', self.cache)
+            if encoding or precompressed:
+                self.send_header('Vary', 'Accept-Encoding')
+            self.end_headers()
+            return
         start, end, code = 0, size - 1, 200
         if rng:
             m = re.match(r'bytes=(\d*)-(\d*)$', rng.strip())
@@ -157,9 +234,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(n))
         self.send_header('Accept-Ranges', 'bytes')
-        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Cache-Control', self.cache)
+        self.send_header('ETag', etag)
+        self.send_header('Last-Modified', self.date_time_string(int(st.st_mtime)))
         if encoding:
             self.send_header('Content-Encoding', encoding)
+        if precompressed:
             self.send_header('Vary', 'Accept-Encoding')
         if code == 206:
             self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, size))
