@@ -56,6 +56,10 @@
 //   Up/Down strum too); Tab = overdrive, Space = pause. Ctrl+Q quits.
 //   RB3_APP_FAKE_INSTRUMENT=guitar|drums (test seam): an idle CRKD guitar or
 //                        drum kit on pad 0.
+//   RB3_APP_FAKE_INSTRUMENT_INPUT=FILE (test seam, with =guitar): the fake
+//                        guitar holds the buttons named in FILE, re-read every
+//                        poll (green red yellow blue orange start select up
+//                        down left right tilt), so a driver can play it.
 // A gate that checks state after an init step (rb3_app_gates.cpp) and finds it
 // wrong prints `[FAIL]`, then `RESULT: GATE FAILED (<what>)`, rc 7.
 #include <cstdio>

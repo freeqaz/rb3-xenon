@@ -419,13 +419,54 @@ int FakeInstrument() { // 0 none, 1 guitar, 2 drums
     return kind;
 }
 
-const milo::CrkdGuitarState &CrkdGuitarOn(int pad) {
-    static milo::CrkdGuitarState fake;
-    if (pad == 0 && !gCrkdGuitars[0].connected && FakeInstrument() == 1) {
-        fake = milo::CrkdGuitarState{};
-        fake.connected = true;
-        return fake;
+// RB3_APP_FAKE_INSTRUMENT_INPUT=FILE (lane rbx-kbd2, test seam, with
+// RB3_APP_FAKE_INSTRUMENT=guitar): the fake guitar's held buttons, re-read from
+// FILE once a poll: names separated by spaces, of green red yellow blue orange
+// start select up down left right tilt (up / down strum in a song); an empty
+// file holds nothing. A driver outside the process plays the guitar player who
+// owns pad 0 and leads, as the owner's CRKD guitar does, while the keyboard
+// drops in beside it. Unset, the guitar stays idle.
+milo::CrkdGuitarState gFakeGuitar = [] {
+    milo::CrkdGuitarState g;
+    g.connected = true;
+    return g;
+}();
+
+void FakeGuitarRefresh() {
+    static const char *path = getenv("RB3_APP_FAKE_INSTRUMENT_INPUT");
+    gFakeGuitar = milo::CrkdGuitarState{};
+    gFakeGuitar.connected = true;
+    if (!path || !path[0]) return;
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char buf[256];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    using Guitar = milo::CrkdGuitarState;
+    static const struct { const char *name; unsigned bit; } kNames[] = {
+        {"green", Guitar::Green}, {"red", Guitar::Red},       {"yellow", Guitar::Yellow},
+        {"blue", Guitar::Blue},   {"orange", Guitar::Orange}, {"start", Guitar::Start},
+        {"select", Guitar::Select}, {"up", Guitar::Up},       {"down", Guitar::Down},
+        {"left", Guitar::Left},   {"right", Guitar::Right},   {"tilt", Guitar::Tilt},
+    };
+    char *save = nullptr;
+    for (char *t = strtok_r(buf, " \t\r\n", &save); t; t = strtok_r(nullptr, " \t\r\n", &save)) {
+        bool known = false;
+        for (const auto &k : kNames)
+            if (!strcmp(t, k.name)) {
+                gFakeGuitar.buttons |= k.bit;
+                known = true;
+            }
+        if (!known) {
+            fprintf(stderr, "rb3-app joypad: RB3_APP_FAKE_INSTRUMENT_INPUT: unknown button '%s'\n", t);
+            fflush(stderr);
+        }
     }
+}
+
+const milo::CrkdGuitarState &CrkdGuitarOn(int pad) {
+    if (pad == 0 && !gCrkdGuitars[0].connected && FakeInstrument() == 1) return gFakeGuitar;
     return gCrkdGuitars[pad];
 }
 } // namespace
@@ -611,6 +652,7 @@ void JoypadPoll() {
     int poll = JoypadNativeSourceAdvance(); // loads MILO_INPUT_SCRIPT at poll 0
 #if defined(__APPLE__) || defined(__linux__)
     if (gNativeWindow) gCrkdGuitars.Poll();
+    if (gNativeWindow && FakeInstrument() == 1) FakeGuitarRefresh();
 #endif
 #ifdef __linux__
     if (gNativeWindow) {
