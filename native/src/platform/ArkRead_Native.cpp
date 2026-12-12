@@ -64,11 +64,17 @@
 // (2) A read that waited >= 40 ms logs one `rb3xArkFetch: slow read` line.
 EM_ASYNC_JS(int, rb3xArkFetch, (const char *urlC, double offset, int length, void *dst), {
     var url = UTF8ToString(urlC);
-    var C = 1 << 20, MAXCHUNKS = 96;
     var st = Module.__rb3xArk || (Module.__rb3xArk = { lru: new Map(), pend: new Map(), reqs: 0, bytes: 0, waits: 0, waitMs: 0, ra: 0, raHits: 0,
                                                       pcHits: 0, pcBytes: 0, pcPuts: 0, pcPending: 0, pcEvicted: 0, files: {} });
     var envOr = function (n, d) { return (typeof ENV !== 'undefined' && ENV[n] !== undefined) ? ENV[n] : d; };
     if (st.raN === undefined) st.raN = Math.max(0, parseInt(envOr('RB3_WEB_ARK_READAHEAD', '0'), 10) || 0);
+    // Chunk size (RB3_WEB_ARK_CHUNK_KB, default 1024) and the gzip route (RB3_WEB_ARK_GZIP, default
+    // 1: chunks come from zdata/... as gzip-encoded 200s, else plain Range requests to data/...).
+    if (st.C === undefined) {
+        st.C = Math.max(64, parseInt(envOr('RB3_WEB_ARK_CHUNK_KB', '1024'), 10) || 1024) * 1024;
+        st.gz = envOr('RB3_WEB_ARK_GZIP', '1') !== '0';
+    }
+    var C = st.C, MAXCHUNKS = Math.floor(96 * 1048576 / C);
     if (st.pc === undefined) {
         // Persistent chunk cache (slice 6): every 1 MiB chunk fetched is also put in the
         // Cache API store 'rb3x-ark-v1', keyed by the file's manifest-stamped URL + chunk,
@@ -87,7 +93,7 @@ EM_ASYNC_JS(int, rb3xArkFetch, (const char *urlC, double offset, int length, voi
     var fst = st.files[url] || (st.files[url] = { net: [], pc: 0, used: {} });
     var c0 = Math.floor(offset / C), c1 = Math.floor((offset + length - 1) / C);
     var key = function (c) { return url + '#' + c; };
-    var pkey = function (c) { return new URL(vurl + (ver ? '&' : '?') + 'c=' + c, location.href).href; };
+    var pkey = function (c) { return new URL(vurl + (ver ? '&' : '?') + 'c=' + c + (C !== 1048576 ? '&cs=' + C : ''), location.href).href; };
     var chunkLen = function (c) { return fsize ? Math.min(C, fsize - c * C) : -1; };
     var persist = function (c, piece) {
         if (!pc || chunkLen(c) !== piece.length) return;
@@ -107,11 +113,18 @@ EM_ASYNC_JS(int, rb3xArkFetch, (const char *urlC, double offset, int length, voi
     var fetchRun = function (a, b) {
         var from = a * C, to = (b + 1) * C - 1;
         // With the persistent cache on, keep the bytes out of the HTTP cache (no second copy on disk).
-        return fetch(vurl, { headers: { Range: 'bytes=' + from + '-' + to }, cache: pc ? 'no-store' : 'default' }).then(function (r) {
+        var z = st.gz && fsize > 0, req; // zdata/<mount>/... ('z' + the data/ URL)
+        if (z) {
+            if (to >= fsize) to = fsize - 1;
+            req = fetch('z' + vurl + (ver ? '&' : '?') + 'o=' + from + '&n=' + (to - from + 1), { cache: pc ? 'no-store' : 'default' });
+        } else {
+            req = fetch(vurl, { headers: { Range: 'bytes=' + from + '-' + to }, cache: pc ? 'no-store' : 'default' });
+        }
+        return req.then(function (r) {
             if (r.status !== 206 && r.status !== 200) throw new Error('HTTP ' + r.status);
             return r.arrayBuffer().then(function (ab) {
                 var buf = new Uint8Array(ab);
-                if (r.status === 200) buf = buf.subarray(from, to + 1);
+                if (r.status === 200 && !z) buf = buf.subarray(from, to + 1);
                 st.reqs++; st.bytes += buf.length;
                 for (var k = a; k <= b; k++) {
                     var piece = buf.subarray((k - a) * C, Math.min(buf.length, (k - a + 1) * C));

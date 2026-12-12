@@ -7,6 +7,7 @@ the retail .ark archives by HTTP Range instead of loading 5.5 GB into memory.
   /                      page (native/web/index.html, rb3x_pre.js)
   /build/<f>             the build dir (rb3-app.js, rb3-app.wasm, audio-worklet.js)
   /data/<mount>/<path>   a data root, Range-capable (206), e.g. /data/disc/gen/main_xbox_3.ark
+  /zdata/<mount>/<path>?o=&n=  that byte range as a whole gzip-encoded 200 (the ark reader's chunks)
   /api/manifest          JSON {mount: [[relpath, size, mtime], ...]} of every data root
   /api/version           JSON {version}: the release build's cache-bust token
 
@@ -27,7 +28,7 @@ proxy's X-Real-IP (or X-Forwarded-For) is also checked against --allow
 (default: loopback + the tailnet 100.64.0.0/10) and refused with 403 otherwise.
 Every URL the page and the wasm use is relative, so it runs under a sub-path.
 """
-import argparse, http.server, ipaddress, json, os, re, socketserver, sys, urllib.parse
+import argparse, http.server, ipaddress, json, os, re, socketserver, sys, urllib.parse, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOUNTS = {}
@@ -76,7 +77,7 @@ def cache_control(path, query):
     stamped = 'v' in urllib.parse.parse_qs(query)
     if path.startswith('/debug/') or path == '/api/version':
         return 'no-store'
-    if stamped and (path.startswith('/release/') or path.startswith('/data/')):
+    if stamped and (path.startswith('/release/') or path.startswith('/data/') or path.startswith('/zdata/')):
         # The URL names the content (build token / file mtime): never revalidate.
         return 'public, max-age=31536000, immutable'
     return 'no-cache'
@@ -147,6 +148,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith('/build/'):
             p = safe_join(BUILD, path[len('/build/'):])
             return self.send_file(p, precompressed=True) if p else self.send_bytes(403, b'no', 'text/plain')
+        m = re.match(r'^/zdata/([^/]+)/(.+)$', path)
+        if m and m.group(1) in MOUNTS:
+            # A byte range as a whole gzip-encoded 200 (?o=<offset>&n=<length>): the ark
+            # reader's 1 MiB chunks shrink ~11% (gzip -6 over the chunks read to the main
+            # hub), and a Range response cannot carry a Content-Encoding a browser undoes.
+            p = safe_join(MOUNTS[m.group(1)], m.group(2))
+            q = urllib.parse.parse_qs(split.query)
+            try:
+                off, n = int(q['o'][0]), int(q['n'][0])
+            except (KeyError, ValueError):
+                return self.send_bytes(400, b'need o and n', 'text/plain')
+            if not p or not os.path.isfile(p) or off < 0 or not 0 < n <= (16 << 20):
+                return self.send_bytes(404, b'not found', 'text/plain')
+            with open(p, 'rb') as f:
+                f.seek(off)
+                body = f.read(n)
+            gz = 'gzip' in self.headers.get('Accept-Encoding', '')
+            if gz:
+                c = zlib.compressobj(6, zlib.DEFLATED, 31)
+                body = c.compress(body) + c.flush()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', self.cache)
+            self.send_header('Vary', 'Accept-Encoding')
+            if gz:
+                self.send_header('Content-Encoding', 'gzip')
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(body)
+            return
         m = re.match(r'^/data/([^/]+)/(.+)$', path)
         if m and m.group(1) in MOUNTS:
             p = safe_join(MOUNTS[m.group(1)], m.group(2))

@@ -683,8 +683,15 @@ static_assert(kPad_Xbox_A == 6 && kPad_Xbox_B == 5 && kPad_Xbox_Y == 4 && kPad_X
               "web keyboard guitar bit table");
 
 // Returns the guitar bits held or tapped since the last call; *wasd gets the
-// D-pad bits that W A S D (held) put into the engine's map.
-unsigned ReadWebGuitarKeys(unsigned *wasd) {
+// D-pad bits that W A S D (held) put into the engine's map; *menuTap the engine-map
+// bits (window._dc3Keys) set by a key pressed since the last call. The engine's map
+// is level-only: a tap that goes down and up between two polls never reaches the
+// game, and a poll can be seconds apart while an ark read waits on a slow link
+// (slice 6: the throttled title screen lost its Space). This listener runs after
+// the engine's (both capture phase, registered later), so it sees the bit it set; it
+// latches only the bits this keydown added, and never W A S D's (on a guitar's
+// gameplay screen those D-pad bits are dropped, and a latched one would strum).
+unsigned ReadWebGuitarKeys(unsigned *wasd, unsigned *menuTap) {
     static bool installed = false;
     if (!installed) {
         installed = true;
@@ -701,12 +708,17 @@ unsigned ReadWebGuitarKeys(unsigned *wasd) {
             window._rb3xGtrHeld = 0; window._rb3xGtrTap = 0; window._rb3xWasd = 0;
             window._rb3xGtrCodes = new Object();
             window._rb3xWasdCodes = new Object();
+            window._rb3xMenuTap = 0; window._rb3xLastKeys = 0;
             document.addEventListener('keydown', function(e) {
+                var now = window._dc3Keys || 0;
+                if (!w[e.code]) window._rb3xMenuTap |= now & ~window._rb3xLastKeys;
+                window._rb3xLastKeys = now;
                 if (e.ctrlKey || e.altKey || e.metaKey) return;
                 if (m[e.code]) { window._rb3xGtrCodes[e.code] = m[e.code]; window._rb3xGtrTap |= m[e.code]; }
                 if (w[e.code]) window._rb3xWasdCodes[e.code] = w[e.code];
             }, true);
             document.addEventListener('keyup', function(e) {
+                window._rb3xLastKeys = window._dc3Keys || 0;
                 delete window._rb3xGtrCodes[e.code];
                 delete window._rb3xWasdCodes[e.code];
             }, true);
@@ -719,6 +731,11 @@ unsigned ReadWebGuitarKeys(unsigned *wasd) {
     *wasd = (unsigned)EM_ASM_INT({
         var b = 0;
         for (var k in window._rb3xWasdCodes) b |= window._rb3xWasdCodes[k];
+        return b;
+    });
+    *menuTap = (unsigned)EM_ASM_INT({
+        var b = window._rb3xMenuTap;
+        window._rb3xMenuTap = 0;
         return b;
     });
     return (unsigned)EM_ASM_INT({
@@ -838,8 +855,8 @@ void JoypadPoll() {
 #ifdef __EMSCRIPTEN__
     ReadWebGamepads();
     ChooseWebKeyboardPad();
-    unsigned webWasd = 0, webEngine0 = 0;
-    const unsigned webGuitar = ReadWebGuitarKeys(&webWasd); // every poll: it clears the tap latch
+    unsigned webWasd = 0, webEngine0 = 0, webMenuTap = 0;
+    const unsigned webGuitar = ReadWebGuitarKeys(&webWasd, &webMenuTap); // every poll: clears the latches
 #endif
     for (int pad = 0; pad < kNumJoypads; pad++) {
         JoypadNativeSourceRead(pad, &gPad[pad]);
@@ -869,7 +886,7 @@ void JoypadPoll() {
         } else if (pad == gKeyboardPad) {
             gPad[pad] = JoypadNativePadState{};
             gPad[pad].connected = true;
-            gPad[pad].buttons = webEngine0;
+            gPad[pad].buttons = webEngine0 | webMenuTap;
             if (KeyboardSubType() == 6 && OnGameplayScreen())
                 gPad[pad].buttons = (gPad[pad].buttons & ~webWasd) | webGuitar;
         } else {
