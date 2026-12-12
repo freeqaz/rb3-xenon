@@ -50,6 +50,13 @@ def safe_join(root, rel):
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
+    def end_headers(self):
+        # Cross-origin isolation: the engine's AudioWorklet ring is a
+        # SharedArrayBuffer, which a page only gets with COOP + COEP.
+        self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
+        self.send_header('Cross-Origin-Embedder-Policy', 'require-corp')
+        super().end_headers()
+
     def log_message(self, fmt, *args):
         if os.environ.get('RB3X_SERVER_QUIET') != '1':
             sys.stderr.write('%s\n' % (fmt % args))
@@ -74,6 +81,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_file(os.path.join(HERE, 'index.html'))
         if path == '/rb3x_pre.js':
             return self.send_file(os.path.join(HERE, 'rb3x_pre.js'))
+        if path == '/audio-worklet.js':  # the engine loads it relative to the page
+            return self.send_file(os.path.join(BUILD, 'audio-worklet.js'))
         if path.startswith('/build/'):
             p = safe_join(BUILD, path[len('/build/'):])
             return self.send_file(p) if p else self.send_bytes(403, b'no', 'text/plain')
