@@ -21,6 +21,9 @@
     RB3_TITLE_UPDATE_DIR: '/tu5',
     RB3_CONTENT_DIR: '/content',
     RB3_APP_SECONDS: '0',
+    // No web route serves the movies' .webm sidecars yet, so movies are off
+    // (the native movies-off model: each ends on its first poll). ?env=RB3_APP_MOVIES=1 tries them.
+    RB3_APP_MOVIES: '0',
   };
   var envFromUrl = {};
   var envParam = q.get('env');

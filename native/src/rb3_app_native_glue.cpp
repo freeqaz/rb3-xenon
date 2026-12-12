@@ -983,9 +983,26 @@ const char *Rb3AppMoviePreload(MovieImpl *, int *len) { // ring: native-real
     *len = 0;
     return nullptr;
 }
+// Movies off on the web is the native model too (BinkOpen failing): nothing
+// opens and the movie ends on its first poll, so intro_movie_screen moves on.
+// Needed because WebMovieImpl plays a videos/<name>.webm sidecar that no web
+// route serves yet, and an errored <video> never ends: WebMovieImpl::Poll
+// returns "playing" until its metadata is ready, which a failed load never
+// is (engine WebMovieImpl.cpp), so the intro screen would wait forever.
+class Rb3AppWebMovieImpl : public WebMovieImpl {
+public:
+    virtual bool BeginFromFile(const char *file, float start, bool noSound, bool loop,
+                               bool preload, bool fillWidth, int track, BinStream *stream,
+                               LoaderPos pos) {
+        if (Rb3AppMoviesOff()) return true;
+        return WebMovieImpl::BeginFromFile(file, start, noSound, loop, preload, fillWidth,
+                                           track, stream, pos);
+    }
+    virtual bool Poll() { return Rb3AppMoviesOff() ? false : WebMovieImpl::Poll(); }
+};
 class Rb3AppMovieSys : public MovieSys { // ring-class: Rb3AppMovieSys native-real
 public:
-    virtual MovieImpl *CreateMovieImpl() { return new WebMovieImpl(); }
+    virtual MovieImpl *CreateMovieImpl() { return new Rb3AppWebMovieImpl(); }
 };
 #endif // __EMSCRIPTEN__
 Rb3AppMovieSys gRb3AppMovieSys RB3_ASM_LABEL("gBinkMovieSys"); // ring: native-real
