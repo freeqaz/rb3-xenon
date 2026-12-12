@@ -1135,7 +1135,7 @@ if(NOT DEFINED Dawn_DIR)
     set(Dawn_DIR "${_rb3x_dawn_default}"
         CACHE PATH "Path to Dawn's CMake package config")
 endif()
-if(RB3X_BUILD_ENGINE AND NOT EXISTS "${Dawn_DIR}/DawnConfig.cmake")
+if(RB3X_BUILD_ENGINE AND NOT EMSCRIPTEN AND NOT EXISTS "${Dawn_DIR}/DawnConfig.cmake")
     message(WARNING
         "RB3X_BUILD_ENGINE=ON but no Dawn at ${Dawn_DIR} — disabling the engine "
         "(rb3-frame will not be built). Point -DDawn_DIR at a Dawn install to "
@@ -1272,6 +1272,13 @@ if(RB3X_BUILD_ENGINE)
     set(MILO_ENGINE_GPU_BACKEND dc3 CACHE STRING "xenon: WgpuRnd : NgRnd GPU backend" FORCE)
     set(MILO_ENGINE_BUILD_TESTS OFF CACHE BOOL   "" FORCE)
 
+    # rb3x-web (2026-12-12): under emcmake the engine builds its web platform
+    # layer (emdawnwebgpu instead of Dawn, WebAssets fetch, Web audio/GpuDevice),
+    # as dc3-web and rb3-web do. Unlike those two, the *_Web.cpp TUs stay in
+    # libmilo-engine.a for now (no target-specific canvas header yet).
+    if(EMSCRIPTEN)
+        set(MILO_BUILD_WEB ON CACHE BOOL "Engine web platform layer" FORCE)
+    endif()
     add_subdirectory(${MILO_ENGINE_PATH} milo-engine)
     if(APPLE)
         # Dear ImGui creates its Metal layer through Cocoa.
@@ -2701,6 +2708,12 @@ if(RB3X_BUILD_ENGINE)
     else()
         set(_rb3_app_sym_attributes "__attribute__((weak))")
         set(_rb3_app_stubs "${CMAKE_SOURCE_DIR}/src/rb3_app_link_stubs.s")
+        if(EMSCRIPTEN)
+            # The stub file is x86-64 assembly. On wasm, unresolved references
+            # are left as imports (--allow-undefined below) and the engine's
+            # missing_stubs.js warns at the first call, as rb3-web does.
+            set(_rb3_app_stubs "")
+        endif()
     endif()
     set(_defs "")
     set(_interns "")
@@ -2998,6 +3011,15 @@ if(RB3X_BUILD_ENGINE)
         set_property(TARGET rb3-app PROPERTY CXX_COMPILER_LAUNCHER
             "${Python3_EXECUTABLE};${_rb3_app_wrap_tool};${_rb3_app_wrap_syms};--")
         set_property(TARGET rb3-app APPEND PROPERTY LINK_DEPENDS "${_rb3_app_wrap_tool}")
+    elseif(EMSCRIPTEN)
+        # wasm-ld has --wrap; emcc picks its own linker.
+        milo_engine_apply_web_target_options(rb3-app)
+        target_compile_definitions(rb3-app PRIVATE HX_WEB=1)
+        target_link_options(rb3-app PRIVATE -Wl,--error-limit=0
+            "SHELL:-Wl,--allow-undefined" -sMAXIMUM_MEMORY=2GB)
+        foreach(_g IN LISTS _rb3_app_wrap_syms)
+            target_link_options(rb3-app PRIVATE -Wl,--wrap=${_g})
+        endforeach()
     else()
         target_link_options(rb3-app PRIVATE -fuse-ld=lld -Wl,--error-limit=0)
         foreach(_g IN LISTS _rb3_app_wrap_syms)
