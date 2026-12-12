@@ -1,26 +1,328 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>rb3-xenon web</title>
-<style>html,body{margin:0;background:#000;color:#ccc;font:12px monospace}
-canvas{width:1280px;max-width:100vw;aspect-ratio:16/9;display:block}</style></head>
-<body><canvas id="milo-canvas" width="1280" height="720" tabindex="0"></canvas>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Rock Band 3 (Xbox 360)</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;color:#ddd;overflow:hidden;
+  font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+/* The game's box: the largest 16:9 rectangle that fits the window (letterboxed
+   on black), centred. The canvas fills the box; its backing buffer is chosen
+   by the resizer below (?maxrows). */
+#stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+#box{position:relative;
+  --w:calc(100vw - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px));
+  --h:calc(100vh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));
+  width:min(var(--w),calc(var(--h)*16/9));height:min(var(--h),calc(var(--w)*9/16))}
+@supports (height:100dvh){#box{--h:calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))}}
+#milo-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;outline:none;background:#000}
+/* Loading overlay: from page load until the first presented game frame. */
+#loading{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:14px;background:#000;transition:opacity .5s;z-index:5;text-align:center;padding:16px}
+#loading.gone{opacity:0;pointer-events:none}
+#loading h1{margin:0;font-size:clamp(22px,4.2vw,44px);font-weight:800;letter-spacing:.02em;color:#fff}
+#loading h1 span{color:#e8a31a}
+#loading .sub{color:#888;font-size:13px;margin-top:-8px}
+#bar{width:min(420px,70%);height:6px;border-radius:3px;background:#222;overflow:hidden}
+#bar i{display:block;height:100%;width:0;background:#e8a31a;transition:width .2s}
+#bar.indet i{width:30%;animation:slide 1.2s ease-in-out infinite}
+@keyframes slide{0%{transform:translateX(-100%)}100%{transform:translateX(340%)}}
+#stagetext{min-height:1.4em;color:#bbb;font-size:14px}
+#loading.error h1{font-size:clamp(18px,3vw,28px);color:#f66}
+#loading.error #bar{display:none}
+#errtext{display:none;max-width:min(640px,92%);white-space:pre-wrap;text-align:left;color:#f99;
+  background:#1a0d0d;border:1px solid #522;border-radius:6px;padding:10px 12px;font:12px/1.45 ui-monospace,monospace}
+#loading.error #errtext{display:block}
+/* Corner controls (help, fullscreen): fade after a few idle seconds. The USB
+   guitar button (guitar-webusb.js) keeps the bottom-right corner. */
+#ctl{position:fixed;top:10px;right:10px;z-index:20;display:flex;gap:8px;transition:opacity .4s}
+#ctl.idle{opacity:0;pointer-events:none}
+#ctl button{background:rgba(20,20,20,.8);color:#eee;border:1px solid #444;border-radius:6px;
+  font:13px system-ui,sans-serif;padding:6px 10px;cursor:pointer}
+#ctl button:hover{background:#333}
+/* Key help */
+#help{position:fixed;inset:0;z-index:30;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55)}
+#help.open{display:flex}
+#help .card{background:#141414;border:1px solid #444;border-radius:10px;padding:18px 22px;max-width:min(560px,92vw);
+  max-height:90vh;overflow:auto;box-shadow:0 8px 30px rgba(0,0,0,.6)}
+#help h2{margin:0 0 10px;font-size:18px;color:#fff}
+#help table{border-collapse:collapse;width:100%;font-size:14px}
+#help td{padding:3px 6px;vertical-align:top}
+#help td:first-child{white-space:nowrap;color:#fff}
+#help kbd{display:inline-block;min-width:1.6em;text-align:center;padding:0 5px;border:1px solid #555;border-bottom-width:2px;
+  border-radius:4px;background:#222;font:12px/1.6 ui-monospace,monospace;color:#eee}
+#help p{margin:10px 0 0;color:#aaa;font-size:13px}
+#help .close{float:right;background:none;border:0;color:#aaa;font-size:20px;cursor:pointer;line-height:1}
+</style></head>
+<body>
+<div id="stage"><div id="box">
+  <canvas id="milo-canvas" width="1280" height="720" tabindex="0"></canvas>
+  <div id="loading" role="status" aria-live="polite">
+    <h1>Rock <span>Band</span> 3</h1>
+    <div class="sub">Xbox 360 version, in the browser</div>
+    <div id="bar" class="indet"><i></i></div>
+    <div id="stagetext">Starting</div>
+    <div id="errtext"></div>
+  </div>
+</div></div>
+<div id="ctl">
+  <button id="helpbtn" type="button" title="Controls (H)">? Keys</button>
+  <button id="fsbtn" type="button" title="Fullscreen (F2, or double-click the game)">Fullscreen</button>
+</div>
+<div id="help" role="dialog" aria-label="Controls">
+  <div class="card">
+    <button class="close" type="button" aria-label="Close">&times;</button>
+    <h2>Controls</h2>
+    <table>
+      <tr><td><kbd>Space</kbd></td><td>Start / pause</td></tr>
+      <tr><td><kbd>&uarr;</kbd><kbd>&darr;</kbd><kbd>&larr;</kbd><kbd>&rarr;</kbd> or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></td><td>Move in menus</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td>Select (A)</td></tr>
+      <tr><td><kbd>Esc</kbd> or <kbd>Backspace</kbd></td><td>Back (B)</td></tr>
+      <tr><td><kbd>X</kbd> <kbd>Y</kbd> <kbd>Q</kbd> <kbd>E</kbd> <kbd>Tab</kbd></td><td>X, Y, LB, RB, Back buttons</td></tr>
+      <tr><td><kbd>1</kbd>&ndash;<kbd>5</kbd> or <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> <kbd>F</kbd> <kbd>G</kbd></td><td>Frets: green, red, yellow, blue, orange</td></tr>
+      <tr><td><kbd>J</kbd> / <kbd>K</kbd></td><td>Strum up / down (hold a fret, then strum)</td></tr>
+      <tr><td><kbd>H</kbd></td><td>Show or hide this help</td></tr>
+      <tr><td><kbd>F2</kbd></td><td>Fullscreen (or double-click the game)</td></tr>
+    </table>
+    <p>A gamepad works too: plug it in and press a button. An Xbox 360 Rock Band guitar works as a
+      gamepad where the system has a driver for it; in Chrome without one (macOS), use the
+      &ldquo;USB guitar&rdquo; button in the bottom-right corner.</p>
+    <p>Saves stay in this browser. Press any key or click to close.</p>
+  </div>
+</div>
 <script>
-// rb3-xenon web dev page (rb3x-web). Query: ?env=RB3_APP_RUN=1;RB3_APP_FRAMES=600  ?args=...
-// The canvas id is the engine default MILO_WEB_CANVAS_SELECTOR (#milo-canvas): GpuDevice_Web.cpp sits in libmilo-engine.a, so a per-target selector does not reach it.
+// rb3-xenon web page (rb3x-web). Query: ?env=NAME=V;NAME2=V2 (RB3_*/MILO_*), ?args=...,
+// ?debug=true (debug build), ?maxrows=N (canvas buffer rows; default 720 = the game's own
+// 1280x720 frame scaled to the window; 0 = follow the window), ?help=0 (no help on first
+// visit), ?log=all (echo every stderr line to the console; see rb3xLogReport()).
+// The canvas id is the engine default MILO_WEB_CANVAS_SELECTOR (#milo-canvas): GpuDevice_Web.cpp
+// sits in libmilo-engine.a, so a per-target selector does not reach it.
+var rb3xQ = new URLSearchParams(location.search);
 window.rb3xLog = [];
-var rb3xBuildDir = new URLSearchParams(location.search).get('debug') === 'true' ? 'debug/' : 'release/';
+var rb3xBuildDir = rb3xQ.get('debug') === 'true' ? 'debug/' : 'release/';
 var rb3xBuildQ = ''; // ?v=<token> on release URLs, set from api/version below
+var rb3xWasmBytes = 0; // decoded size of rb3-app.wasm (api/version), for the progress bar
+
+// ---- Loading overlay ------------------------------------------------------
+// Stages: page -> api/version -> rb3-app.js -> wasm download (bytes) -> compile ->
+// disc index (files) -> WebGPU device -> App construction (ark MB read) -> first
+// presented frame. It leaves by itself on the first frame the game draws into the
+// canvas (GPUCanvasContext.getCurrentTexture, then one more animation frame), and
+// comes back as an error panel if the module aborts or exits non-zero.
+var rb3xBoot = (function () {
+  var el = document.getElementById('loading'), txt = document.getElementById('stagetext'),
+      bar = document.getElementById('bar'), fill = bar.firstElementChild, err = document.getElementById('errtext');
+  var stage = 'Starting', frac = -1, shown = true, failed = false, t0 = performance.now();
+  var B = { stage: stage, firstFrameMs: 0, failed: '' };
+  function render() {
+    if (failed) return;
+    var s = stage, f = frac;
+    var M = window.Module || {}, wp = M.rb3xWasmProgress, sp = M.rb3xStaging, ark = M.__rb3xArk;
+    if (stage === 'Downloading game code' && wp) {
+      var mb = (wp.got / 1048576).toFixed(1);
+      if (rb3xWasmBytes > 0) { f = Math.min(1, wp.got / rb3xWasmBytes); s += ' ' + mb + ' / ' + (rb3xWasmBytes / 1048576).toFixed(1) + ' MB'; }
+      else s += ' ' + mb + ' MB';
+      if (wp.done) { s = 'Compiling game code'; f = -1; }
+    } else if (stage === 'Reading the disc index' && sp && sp.of) {
+      f = sp.files / sp.of; s += ' ' + sp.files + ' / ' + sp.of + ' files';
+    } else if (stage === 'Loading game data' && ark) {
+      s += ' ' + ((ark.bytes + (ark.pcBytes || 0)) / 1048576).toFixed(0) + ' MB';
+    }
+    txt.textContent = s;
+    if (f >= 0) { bar.classList.remove('indet'); fill.style.width = (f * 100).toFixed(1) + '%'; }
+    else { bar.classList.add('indet'); fill.style.width = ''; }
+  }
+  var iv = setInterval(render, 200);
+  B.set = function (s, f) { if (failed) return; stage = B.stage = s; frac = (f === undefined ? -1 : f); render(); };
+  B.hide = function () {
+    if (!shown || failed) return;
+    shown = false; B.firstFrameMs = Math.round(performance.now() - t0);
+    clearInterval(iv); el.classList.add('gone');
+    console.log('[rb3x-page] first game frame at ' + B.firstFrameMs + ' ms; loading overlay hidden');
+  };
+  B.fail = function (what) {
+    if (failed) return;
+    failed = true; B.failed = String(what); clearInterval(iv);
+    el.classList.remove('gone'); el.classList.add('error');
+    el.querySelector('h1').textContent = 'The game stopped';
+    txt.textContent = shown ? 'during: ' + stage : 'while running';
+    err.textContent = String(what) + '\n\nReload the page to start again. Saves made before this point are kept.' +
+      '\nDetails are in the browser console (F12).';
+    shown = true;
+  };
+  B.line = function (t) { // stage text from the app's own output
+    // First visit: the key help opens over the title screen (not over the ESRB and
+    // autosave notices App::App draws first, which ask to be read).
+    if (!B.helpOffered && t.indexOf('screen=splash_screen transition=none') !== -1) {
+      B.helpOffered = true;
+      if (window.rb3xShowHelpFirstVisit) window.rb3xShowHelpFirstVisit();
+    }
+    if (!shown || failed) return;
+    if (t.indexOf('[rb3x-pre] replaced') === 0) B.set('Starting the game module');
+    else if (t.indexOf('[rb3x-pre] data staged') === 0 || t.indexOf('rb3-app: data ') === 0) B.set('Starting graphics');
+    else if (t.indexOf('rb3x-web: WebGPU device ready') === 0) B.set('Loading game data');
+    else if (t.indexOf('rb3x-web: WebGPU device NOT ready') === 0) B.fail('No WebGPU device was created (timed out after 20 s).');
+  };
+  return B;
+})();
+window.rb3xBoot = rb3xBoot;
+if (!navigator.gpu) {
+  rb3xBoot.fail('This browser has no WebGPU. The game needs a browser with WebGPU and ' +
+    'WebAssembly JSPI: a current Chrome or Edge on desktop.');
+}
+// First presented frame: the engine acquires the canvas texture once per frame it draws.
+(function () {
+  var C = window.GPUCanvasContext && GPUCanvasContext.prototype;
+  if (!C || !C.getCurrentTexture) return;
+  var orig = C.getCurrentTexture, n = 0;
+  C.getCurrentTexture = function () {
+    if (++n === 1) requestAnimationFrame(function () { requestAnimationFrame(rb3xBoot.hide); });
+    if (n > 1) C.getCurrentTexture = orig; // one wrapper call, then out of the per-frame path
+    return orig.apply(this, arguments);
+  };
+})();
+
+// ---- stderr volume ------------------------------------------------------------
+// The game writes ~7,000 stderr lines a session; each became a console.warn. Every
+// line still goes to window.rb3xLog. To the console go: every stdout line, and of
+// stderr the first 3 of a known diagnostic family (named below, with why it is
+// not a defect report) and the first 50 of any other line shape (digits ignored).
+// The rest is counted: window.rb3xLogReport(), plus one summary line a minute.
+// ?log=all echoes everything.
+var rb3xLogAll = rb3xQ.get('log') === 'all';
+var rb3xNoise = [
+  // CharBonesMeshes::PoseMeshes/ROTZ HX_NATIVE dumps of a servo's bone table (3 dumps, ~360 lines each)
+  ['servo/ROTZ bone dump', /^ *(servo_mesh\[|ROTZ\[|POSEMESHES )/],
+  // UIScreen::LoadPanels HX_NATIVE panel listing and UIScreen::Enter HX_WEB trace: every screen change
+  ['UIScreen panel trace', /^(DC3 Native|DC3 Web): UIScreen /],
+  // Tex.cpp retail MILO_LOG: a texture with no cache name is not put in the (Xbox) texture cache
+  ['Bitmap has no cache name', /^Bitmap .*does not have name set/],
+  // FileCache.cpp retail MILO_LOG on each cached-file open
+  ['FileCache open', /^making file from cache file /],
+  // StandardStream retail MILO_LOG: stream clock vs timer drift > 50 ms (frame stalls; see SLICE8.md)
+  ['stream timer drift', /^timer error is large/],
+  // SongParser MIDI_DBG trace of each text event
+  ['MIDI text trace', /^MIDI_DBG: /],
+  // engine per-phase frame-budget warnings (a long frame; counted, the timers summarise)
+  ['phase took N ms', /^\w+ took [\d.]+ ms$/],
+];
+var rb3xLogStats = { shapes: {}, suppressed: 0, sinceSummary: 0 };
+window.rb3xLogReport = function () {
+  var S = rb3xLogStats.shapes;
+  return Object.keys(S).map(function (k) { return { shape: k, count: S[k].n, echoed: Math.min(S[k].n, S[k].cap), family: S[k].fam }; })
+    .sort(function (a, b) { return b.count - a.count; });
+};
+function rb3xErrLine(t) {
+  if (rb3xLogAll) return console.warn(t);
+  var fam = '', cap = 50, key;
+  for (var i = 0; i < rb3xNoise.length; i++) if (rb3xNoise[i][1].test(t)) { fam = rb3xNoise[i][0]; cap = 3; break; }
+  key = fam || t.replace(/\d+/g, 'N').slice(0, 120);
+  var s = rb3xLogStats.shapes[key] || (rb3xLogStats.shapes[key] = { n: 0, cap: cap, fam: fam });
+  if (++s.n <= cap) return console.warn(t);
+  rb3xLogStats.suppressed++; rb3xLogStats.sinceSummary++;
+}
+setInterval(function () {
+  if (!rb3xLogStats.sinceSummary) return;
+  var top = window.rb3xLogReport().filter(function (r) { return r.count > r.echoed; }).slice(0, 4)
+    .map(function (r) { return r.shape.slice(0, 40) + ' x' + r.count; }).join('; ');
+  console.warn('[rb3x-log] ' + rb3xLogStats.sinceSummary + ' repeated stderr lines not echoed in the last minute (' +
+    rb3xLogStats.suppressed + ' in all; top: ' + top + '). window.rb3xLogReport() has the counts; ?log=all echoes every line.');
+  rb3xLogStats.sinceSummary = 0;
+}, 60000);
+
 var Module = {
-  canvas: document.getElementById("milo-canvas"),
+  canvas: document.getElementById('milo-canvas'),
   // release/ (default) or ?debug=true -> debug/, relative to the page so the
   // app can be served under a sub-path (e.g. /rb3/xenon/); the dev server maps
   // both to its --build dir, scripts/web/build.sh deploys both.
   locateFile: function (p) { return rb3xBuildDir + p + rb3xBuildQ; },
-  print: function (t) { window.rb3xLog.push(t); console.log(t); },
-  printErr: function (t) { window.rb3xLog.push(t); console.warn(t); },
-  onAbort: function (w) { console.error('ABORT ' + w); },
-  onExit: function (c) { console.log('[rb3x] exit ' + c); window.rb3xExit = c; },
+  print: function (t) { window.rb3xLog.push(t); console.log(t); rb3xBoot.line(t); },
+  printErr: function (t) { window.rb3xLog.push(t); rb3xErrLine(t); rb3xBoot.line(t); },
+  onAbort: function (w) { console.error('ABORT ' + w); rb3xBoot.fail('The game module aborted: ' + w); },
+  onExit: function (c) {
+    console.log('[rb3x] exit ' + c); window.rb3xExit = c;
+    if (c !== 0) rb3xBoot.fail('The game exited with code ' + c + '.');
+  },
+  preRun: [function () { rb3xBoot.set('Reading the disc index'); }],
 };
+addEventListener('error', function (e) {
+  if (rb3xBoot.firstFrameMs) return; // after the first frame an abort reports through onAbort
+  if (e && e.target && e.target.tagName === 'SCRIPT') rb3xBoot.fail('Could not load ' + (e.target.src || 'a script') + '.');
+}, true);
+addEventListener('unhandledrejection', function (e) {
+  var r = e && e.reason, m = String((r && (r.message || r)) || '');
+  if (/abort|RuntimeError|unreachable|memory access out of bounds/i.test(m)) rb3xBoot.fail(m);
+});
+
+// ---- Canvas buffer --------------------------------------------------------------
+// The CSS box always fills the window at 16:9. The backing buffer: by default the
+// game's own 1280x720 frame, scaled to the box by the browser (the UI and the
+// renderer are laid out for 1280x720, and the frame cost does not grow with the
+// window). ?maxrows=N (N > 0) makes the buffer follow the box in device pixels, at
+// most N rows (and at least 360); ?maxrows=0 follows with no cap. The engine resizes
+// its WebGPU surface when canvas.width/height change (WgpuRnd::BeginDrawing, web arm).
+(function () {
+  var canvas = document.getElementById('milo-canvas');
+  var mr = parseInt(rb3xQ.get('maxrows'), 10);
+  var follow = isFinite(mr) && mr !== 720;
+  var maxRows = follow ? Math.max(0, mr) : 720;
+  function apply() {
+    var r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    var rows = 720;
+    if (follow && r.height > 0) {
+      rows = Math.round(Math.min(r.height * dpr, r.width * dpr * 9 / 16));
+      if (maxRows > 0) rows = Math.min(rows, maxRows);
+      rows = Math.max(360, rows);
+    }
+    var h = rows, w = Math.round(rows * 16 / 9);
+    window.rb3xCanvasInfo = { box: [Math.round(r.width * dpr), Math.round(r.height * dpr)], buffer: [w, h], dpr: dpr, maxRows: maxRows, follow: follow };
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  }
+  apply();
+  addEventListener('resize', apply);
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(apply).observe(canvas);
+})();
+
+// ---- Fullscreen, help, corner controls --------------------------------------------
+(function () {
+  var ctl = document.getElementById('ctl'), help = document.getElementById('help');
+  var idleT = 0;
+  function wake() { ctl.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(function () { ctl.classList.add('idle'); }, 3000); }
+  addEventListener('pointermove', wake); addEventListener('pointerdown', wake); wake();
+  function toggleFs() {
+    var d = document;
+    if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d);
+    else { var e = d.documentElement; var f = e.requestFullscreen || e.webkitRequestFullscreen;
+      if (f) { var p = f.call(e); if (p && p.catch) p.catch(function (x) { console.warn('[rb3x-page] fullscreen refused: ' + x); }); } }
+  }
+  function setHelp(open) {
+    help.classList.toggle('open', open);
+    if (!open) document.getElementById('milo-canvas').focus();
+    try { localStorage.setItem('rb3x.helpSeen', '1'); } catch (e) {}
+  }
+  window.rb3xHelp = setHelp;
+  document.getElementById('fsbtn').onclick = function () { toggleFs(); this.blur(); };
+  document.getElementById('helpbtn').onclick = function () { setHelp(!help.classList.contains('open')); this.blur(); };
+  document.getElementById('milo-canvas').addEventListener('dblclick', toggleFs);
+  help.addEventListener('click', function () { setHelp(false); });
+  // Window capture runs before the game's document listeners. F2 and H are bound by
+  // nothing in the game (engine map: arrows, WASD, Enter, Esc, Backspace, Space, Tab,
+  // Q E Z C X Y; rb3-app: 1-5, A S D F G, J K); they are not passed on. Any other key
+  // closes an open help panel and still reaches the game.
+  addEventListener('keydown', function (e) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.code === 'F2') { e.preventDefault(); e.stopImmediatePropagation(); toggleFs(); return; }
+    if ((e.code === 'KeyH' || e.code === 'F1') && !window._miloTextCapture) {
+      e.preventDefault(); e.stopImmediatePropagation(); setHelp(!help.classList.contains('open')); return;
+    }
+    if (help.classList.contains('open')) setHelp(false);
+  }, true);
+  window.rb3xShowHelpFirstVisit = function () {
+    if (rb3xQ.get('help') === '0') return;
+    var seen = null; try { seen = localStorage.getItem('rb3x.helpSeen'); } catch (e) {}
+    if (!seen) setHelp(true);
+  };
+})();
 </script>
 <!-- Xbox 360 guitar over WebUSB (the Wii web build's module, ../rb3 native/web/guitar-webusb.js):
      where the OS has no XInput driver (macOS) it claims the guitar and appends a synthetic standard
@@ -32,14 +334,21 @@ var Module = {
 // new URL and is fetched once, and every other visit takes rb3-app.js/.wasm (and V8's
 // compiled code) from the browser cache. debug/ is no-store and never stamped.
 (function () {
+  if (rb3xBoot.failed) return; // no WebGPU: do not download 10 MB for nothing
   var load = function () {
+    rb3xBoot.set('Downloading game code');
     var sc = document.createElement('script');
     sc.src = rb3xBuildDir + 'rb3-app.js' + rb3xBuildQ;
     document.body.appendChild(sc);
   };
-  if (rb3xBuildDir !== 'release/') return load();
+  rb3xBoot.set('Checking the build');
   fetch('api/version', { cache: 'no-store' }).then(function (r) { return r.json(); })
-    .then(function (j) { if (j && j.version) rb3xBuildQ = '?v=' + encodeURIComponent(j.version); console.log('[rb3x] build ' + (j && j.version)); })
+    .then(function (j) {
+      if (j && j.version && rb3xBuildDir === 'release/') rb3xBuildQ = '?v=' + encodeURIComponent(j.version);
+      var wb = j && (rb3xBuildDir === 'release/' ? j.wasm_bytes : j.debug_wasm_bytes);
+      if (wb > 0) rb3xWasmBytes = wb;
+      console.log('[rb3x] build ' + (j && j.version));
+    })
     .catch(function (e) { console.warn('[rb3x] api/version failed, loading unstamped (revalidated): ' + e); })
     .then(load);
 })();
