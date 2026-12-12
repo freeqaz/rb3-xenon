@@ -14,6 +14,230 @@
 //
 // argv/env: Module.arguments = ['/disc', ...?args]; ENV gets fixed defaults
 // plus ?env=NAME=V;NAME2=V2 (RB3_*/MILO_* names only).
+// ---- Network: retries, the page's reconnect notice, and the ark reader (rb3x-web9) ----
+// Every data request the game depends on (the disc index files, the game code, the ark
+// chunks) goes through Module.rb3xFetchRetry: a network error, a timeout, HTTP 5xx, 408
+// or 429 is retried with backoff (0.5 s doubling to 4 s, +-25% jitter) and the page shows
+// "Reconnecting..." (window.rb3xNetChanged). After RB3_WEB_NET_GIVEUP_S (default 45 s) of
+// failing, or at once on any other HTTP status, it gives up: the page shows a panel with
+// the cause and a "Try again" button, and the read stays suspended (the game is not told
+// the read failed, which would be a MILO_FAIL in FileStream and a dead tab) until the
+// visitor presses it. A deploy restarting the server therefore costs a few seconds of a
+// held frame, not the session.
+(function () {
+  var envOr = function (n, d) { return (typeof ENV !== 'undefined' && ENV[n] !== undefined) ? ENV[n] : d; };
+  var net = Module.rb3xNet = { retrying: 0, waiting: 0, waitSince: 0, attempts: 0, failures: 0, recovered: 0,
+                               lastErr: '', lastWhat: '', gaveUp: '', gaveUpCount: 0, retryAll: null };
+  var notify = function () { try { if (typeof window !== 'undefined' && window.rb3xNetChanged) window.rb3xNetChanged(net); } catch (e) {} };
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var giveUpMs = function () { return Math.max(5, parseFloat(envOr('RB3_WEB_NET_GIVEUP_S', '45')) || 45) * 1000; };
+  // Resolves when the visitor presses "Try again" (window.rb3xNetRetry). Every request
+  // that has given up waits on the same promise.
+  var waitForRetry = function (what, why) {
+    if (!net.retryAll) {
+      var res; net.retryAll = new Promise(function (r) { res = r; });
+      net.retryAll.resolve = res;
+      net.gaveUp = why; net.lastWhat = what; net.gaveUpCount++;
+      console.error('[rb3x-net] gave up on ' + what + ': ' + why);
+      notify();
+    }
+    return net.retryAll;
+  };
+  if (typeof window !== 'undefined') window.rb3xNetRetry = function () {
+    var p = net.retryAll; if (!p) return;
+    net.retryAll = null; net.gaveUp = ''; console.warn('[rb3x-net] retrying at the visitor\'s request'); notify(); p.resolve();
+  };
+  // attempt(signal) -> promise of the result; it throws an Error with .status for HTTP
+  // failures. opts.giveUpMs overrides the give-up time, opts.timeoutMs the per-attempt timeout.
+  Module.rb3xFetchRetry = async function (what, attempt, opts) {
+    opts = opts || {};
+    var t0 = 0, n = 0;
+    for (;;) {
+      var ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var to = ac ? setTimeout(function () { ac.abort(); }, opts.timeoutMs || 30000) : 0;
+      try {
+        var r = await attempt(ac ? ac.signal : undefined);
+        clearTimeout(to);
+        if (t0) { net.retrying--; net.recovered++; console.warn('[rb3x-net] ' + what + ' recovered after ' + n + ' failed attempt(s), ' + Math.round(performance.now() - t0) + ' ms'); notify(); }
+        return r;
+      } catch (e) {
+        clearTimeout(to);
+        var st = e && e.status, msg = (e && e.name === 'AbortError') ? 'no answer in ' + ((opts.timeoutMs || 30000) / 1000) + ' s' : String((e && e.message) || e);
+        var transient = !st || st >= 500 || st === 408 || st === 429;
+        if (!t0) { t0 = performance.now(); net.retrying++; net.failures++; }
+        n++; net.attempts++; net.lastErr = msg; net.lastWhat = what; notify();
+        if (n <= 3 || (n & (n - 1)) === 0) console.warn('[rb3x-net] ' + what + ': ' + msg + (transient ? ' (attempt ' + n + ', retrying)' : ''));
+        if (!transient || performance.now() - t0 > (opts.giveUpMs || giveUpMs())) {
+          await waitForRetry(what, transient ? msg + ' (no answer for ' + Math.round((performance.now() - t0) / 1000) + ' s)' : msg);
+          t0 = performance.now(); n = 0;
+          continue;
+        }
+        await sleep(Math.min(4000, 500 * Math.pow(2, n - 1)) * (0.75 + Math.random() * 0.5));
+      }
+    }
+  };
+  // fetch() that throws on a non-2xx status (with .status), for rb3xFetchRetry.
+  Module.rb3xFetchOk = function (url, init) {
+    return fetch(url, init).then(function (r) {
+      if (!r.ok) { var e = new Error('HTTP ' + r.status + ' for ' + String(url).split('?')[0]); e.status = r.status; throw e; }
+      return r;
+    });
+  };
+
+  // The ark reader: ArkRead_Native.cpp's EM_ASYNC_JS rb3xArkFetch is a one-line call to
+  // this (the JS moved here in rb3x-web9 so it can change without touching a file the
+  // desktop build compiles). Bytes come in C-byte chunks (RB3_WEB_ARK_CHUNK_KB, default
+  // 256) from zdata/ (gzip, RB3_WEB_ARK_GZIP=1) or data/ (Range), kept in a 96 MiB LRU
+  // and in the Cache API store 'rb3x-ark-v1' (RB3_WEB_ARK_CACHE_MB, default 2048).
+  // READ-AHEAD (rb3x-web9): each file keeps up to 4 read cursors. A read that continues
+  // a cursor (starts between 4 KiB before and 64 KiB after where it ended, and moves it on) is sequential; from the 3rd
+  // sequential read on, the next RB3_WEB_ARK_READAHEAD chunks (default 4 = 1 MiB) are
+  // requested without waiting (from the Cache API first, then the network), so a
+  // stream (the song's mogg: 16 KiB reads, ~157 KB/s) finds its next chunk already
+  // there instead of suspending the frame for a round trip every 256 KiB. Random reads
+  // (one or two reads at a place) never read ahead.
+  Module.rb3xArkRead = async function (url, offset, length, dst) {
+    var st = Module.__rb3xArk || (Module.__rb3xArk = { lru: new Map(), pend: new Map(), reqs: 0, bytes: 0, waits: 0, waitMs: 0, ra: 0, raHits: 0, raReady: 0, raLate: 0,
+                                                      pcHits: 0, pcBytes: 0, pcPuts: 0, pcPending: 0, pcEvicted: 0, files: {}, raSet: new Set() });
+    if (st.raN === undefined) st.raN = Math.max(0, parseInt(envOr('RB3_WEB_ARK_READAHEAD', '4'), 10) || 0);
+    if (st.C === undefined) {
+      st.C = Math.max(64, parseInt(envOr('RB3_WEB_ARK_CHUNK_KB', '256'), 10) || 256) * 1024;
+      st.gz = envOr('RB3_WEB_ARK_GZIP', '1') !== '0';
+    }
+    var C = st.C, MAXCHUNKS = Math.floor(96 * 1048576 / C);
+    if (st.pc === undefined) {
+      st.pcCap = Math.max(0, parseInt(envOr('RB3_WEB_ARK_CACHE_MB', '2048'), 10) || 0);
+      st.pc = (st.pcCap > 0 && typeof caches !== 'undefined') ? caches.open('rb3x-ark-v1').then(function (cache) {
+        return cache.keys().then(function (ks) { st.pcKeys = ks.map(function (r) { return r.url; }); st.pcStart = st.pcKeys.length; return cache; });
+      }).catch(function (e) { console.warn('rb3xArkFetch: no persistent cache: ' + e); return null; }) : Promise.resolve(null);
+    }
+    var pc = await st.pc;
+    var ver = (Module.__rb3xVer && Module.__rb3xVer[url]) || '';
+    var fsize = (Module.__rb3xSize && Module.__rb3xSize[url]) || 0;
+    var vurl = ver ? url + '?v=' + ver : url;
+    var fst = st.files[url] || (st.files[url] = { net: [], pc: 0, used: {}, cur: [] });
+    var c0 = Math.floor(offset / C), c1 = Math.floor((offset + length - 1) / C);
+    var key = function (c) { return url + '#' + c; };
+    var pkey = function (c) { return new URL(vurl + (ver ? '&' : '?') + 'c=' + c + '&cs=' + C, location.href).href; };
+    var chunkLen = function (c) { return fsize ? Math.min(C, fsize - c * C) : -1; };
+    var persist = function (c, piece) {
+      if (!pc || chunkLen(c) !== piece.length) return;
+      var k = pkey(c);
+      st.pcPending++;
+      pc.put(k, new Response(piece.slice())).then(function () {
+        st.pcPuts++; st.pcKeys.push(k);
+        while (st.pcKeys.length > st.pcCap * 1048576 / C) { st.pcEvicted++; pc.delete(st.pcKeys.shift()); }
+      }).catch(function (e) { if (!st.pcWarned) { st.pcWarned = 1; console.warn('rb3xArkFetch: cache put failed: ' + e); } })
+        .finally(function () { st.pcPending--; });
+    };
+    var put = function (k, piece) {
+      st.lru.set(k, piece);
+      while (st.lru.size > MAXCHUNKS) st.lru.delete(st.lru.keys().next().value);
+    };
+    // One request for chunks [a, b] (retried; see rb3xFetchRetry); fills the LRU and the cache.
+    var fetchRun = function (a, b) {
+      var from = a * C, to = (b + 1) * C - 1;
+      var z = st.gz && fsize > 0; // zdata/<mount>/... ('z' + the data/ URL)
+      if (z && to >= fsize) to = fsize - 1;
+      var want = to - from + 1;
+      return Module.rb3xFetchRetry('game data (' + url.split('/').pop() + ')', function (signal) {
+        var req = z ? Module.rb3xFetchOk('z' + vurl + (ver ? '&' : '?') + 'o=' + from + '&n=' + want, { cache: pc ? 'no-store' : 'default', signal: signal })
+                    : Module.rb3xFetchOk(vurl, { headers: { Range: 'bytes=' + from + '-' + to }, cache: pc ? 'no-store' : 'default', signal: signal });
+        return req.then(function (r) {
+          return r.arrayBuffer().then(function (ab) {
+            var buf = new Uint8Array(ab);
+            if (r.status === 200 && !z) buf = buf.subarray(from, to + 1);
+            if (fsize > 0 && buf.length !== Math.min(want, fsize - from)) throw new Error('short body ' + buf.length + ' of ' + want + ' B');
+            return buf;
+          });
+        });
+      }, { timeoutMs: 20000 + want / 32 }).then(function (buf) {
+        st.reqs++; st.bytes += buf.length;
+        for (var k = a; k <= b; k++) {
+          var piece = buf.subarray((k - a) * C, Math.min(buf.length, (k - a + 1) * C));
+          put(key(k), piece); persist(k, piece); fst.net.push(k);
+        }
+        return buf;
+      });
+    };
+    // Start loading chunks `list` (none in the LRU or in flight): the Cache API first, then
+    // the network in runs of consecutive chunks. Registers one pending promise per chunk.
+    var load = function (list) {
+      var defs = {}, out = {};
+      list.forEach(function (k) {
+        var d = {}; d.p = new Promise(function (res, rej) { d.res = res; d.rej = rej; });
+        d.p.catch(function () {});
+        defs[k] = d; out[k] = d.p; st.pend.set(key(k), d.p);
+        d.p.finally(function () { if (st.pend.get(key(k)) === d.p) st.pend.delete(key(k)); }).catch(function () {});
+      });
+      (async function () {
+        var miss = [];
+        for (var i = 0; i < list.length; i++) {
+          var k = list[i], hb = null;
+          if (pc) {
+            var hit = await pc.match(pkey(k));
+            if (hit) { hb = new Uint8Array(await hit.arrayBuffer()); if (hb.length !== chunkLen(k)) hb = null; }
+          }
+          if (hb) { put(key(k), hb); st.pcHits++; st.pcBytes += hb.length; fst.pc++; defs[k].res(hb); }
+          else miss.push(k);
+        }
+        for (var j = 0; j < miss.length;) {
+          var a = miss[j], b = a;
+          while (j + 1 < miss.length && miss[j + 1] === b + 1) { j++; b++; }
+          j++;
+          (function (a, b) {
+            fetchRun(a, b).then(function (buf) {
+              for (var k = a; k <= b; k++) defs[k].res(buf.subarray((k - a) * C, Math.min(buf.length, (k - a + 1) * C)));
+            }, function (e) { for (var k = a; k <= b; k++) defs[k].rej(e); });
+          })(a, b);
+        }
+      })().catch(function (e) { list.forEach(function (k) { defs[k].rej(e); }); });
+      return out;
+    };
+    var t0 = performance.now(), fetched = 0, have = {}, wait = {}, missing = [];
+    for (var c = c0; c <= c1; c++) {
+      var b = st.lru.get(key(c));
+      if (b) { st.lru.delete(key(c)); st.lru.set(key(c), b); have[c] = b; if (st.raSet.delete(key(c))) st.raReady++; }
+      else if (st.pend.has(key(c))) { wait[c] = st.pend.get(key(c)); if (st.raSet.delete(key(c))) st.raLate++; }
+      else missing.push(c);
+    }
+    if (missing.length) { var lp = load(missing); for (var mk in lp) wait[mk] = lp[mk]; fetched = missing.length; }
+    // Read cursors and read-ahead, before this read waits, so the read-ahead overlaps it.
+    var cur = null;
+    for (var i = 0; i < fst.cur.length; i++) { var cu = fst.cur[i]; if (offset >= cu.end - 4096 && offset <= cu.end + 65536) { cur = cu; break; } }
+    if (cur) { if (offset + length > cur.end) { cur.n++; cur.end = offset + length; } }
+    else { cur = { end: offset + length, n: 1 }; fst.cur.push(cur); if (fst.cur.length > 4) fst.cur.shift(); }
+    if (st.raN > 0 && cur.n >= 3) {
+      var ra = [], last = fsize ? Math.floor((fsize - 1) / C) : Infinity;
+      for (var k = c1 + 1; k <= Math.min(last, c1 + st.raN); k++)
+        if (!st.lru.has(key(k)) && !st.pend.has(key(k))) { ra.push(k); st.raSet.add(key(k)); }
+      if (ra.length) { st.ra += ra.length; load(ra); }
+    }
+    var waitedOn = Object.keys(wait).length;
+    if (waitedOn) {
+      if (!net.waiting++) net.waitSince = t0;
+      try { for (var wk in wait) have[wk] = await wait[wk]; }
+      catch (err) { console.error('rb3xArkFetch: ' + err + ' ' + url); return -1; }
+      finally { net.waiting--; }
+    }
+    var waited = performance.now() - t0;
+    if (waited >= 1) { st.waits++; st.waitMs += waited; }
+    if (waited >= 40) console.warn('rb3xArkFetch: slow read ' + waited.toFixed(1) + ' ms ' + url.split('/').pop() + ' @' + offset + ' +' + length + ' (' + fetched + ' chunk(s) fetched, ' + (c1 - c0 + 1) + ' spanned)');
+    var out = 0;
+    for (var c = c0; c <= c1; c++) {
+      var b = have[c];
+      var lo = c === c0 ? offset - c * C : 0;
+      var hi = Math.min(b.length, c === c1 ? offset + length - c * C : C);
+      if (hi <= lo) break;
+      var u = fst.used[c] || (fst.used[c] = new Uint8Array(256)); // 4 KiB pages read, for rb3xArkReport
+      for (var pg = lo >> 12; pg <= (hi - 1) >> 12; pg++) u[pg] = 1;
+      HEAPU8.set(b.subarray(lo, hi), dst + out);
+      out += hi - lo;
+    }
+    return out;
+  };
+})();
+
 (function () {
   var SMALL_MAX = 2 * 1024 * 1024;
   var q = new URLSearchParams((typeof location !== 'undefined' && location.search) || '');
@@ -54,7 +278,9 @@
     addRunDependency('rb3x-data');
     var t0 = performance.now();
     (async function () {
-      var man = await (await fetch('api/manifest', { cache: 'no-store' })).json();
+      var man = await Module.rb3xFetchRetry('the disc index (api/manifest)', function (signal) {
+        return Module.rb3xFetchOk('api/manifest', { cache: 'no-store', signal: signal }).then(function (r) { return r.json(); });
+      });
       // Slice 6: each data URL is stamped with the file's mtime from the manifest
       // (?v=), which the server answers `immutable`: a repeat visit takes the small
       // files from the HTTP cache with no request, and rb3xArkFetch keys its
@@ -104,9 +330,8 @@
             nRemote++;
           } else {
             var u = 'data/' + mount + '/' + rel, v = Module.__rb3xVer[u];
-            jobs.push(fetch(v ? u + '?v=' + v : u).then(function (r) {
-              if (!r.ok) throw new Error(path + ' HTTP ' + r.status);
-              return r.arrayBuffer();
+            jobs.push(Module.rb3xFetchRetry('the disc index (' + rel + ')', function (signal) {
+              return Module.rb3xFetchOk(v ? u + '?v=' + v : u, { signal: signal }).then(function (r) { return r.arrayBuffer(); });
             }).then(function (ab) {
               FS.writeFile(path, new Uint8Array(ab));
               nFetched++; nBytes += ab.byteLength;
@@ -253,8 +478,12 @@
     console.log('[rb3x-pre] replaced ' + n + ' missing-function stubs (stubs=' + stubMode + ')');
     if (origInstantiate) return origInstantiate.call(this, imports, successCallback);
     var wasmPath = Module.locateFile ? Module.locateFile('rb3-app.wasm', '') : 'rb3-app.wasm';
+    // rb3x-web9: retried (rb3xFetchRetry, giving up after 20 s), and a failure reaches the
+    // page's error panel instead of leaving it on "Downloading game code" for good.
     function viaArrayBuffer() {
-      return fetch(wasmPath).then(function (r) { return r.arrayBuffer(); })
+      return Module.rb3xFetchRetry('the game code (rb3-app.wasm)', function (signal) {
+        return Module.rb3xFetchOk(wasmPath, { signal: signal }).then(function (r) { return r.arrayBuffer(); });
+      }, { giveUpMs: 20000, timeoutMs: 120000 })
         .then(function (b) { return WebAssembly.instantiate(b, imports); })
         .then(function (res) { successCallback(res.instance, res.module); });
     }
@@ -277,14 +506,18 @@
       return resp;
     }
     var p = (typeof WebAssembly.instantiateStreaming === 'function')
-      ? WebAssembly.instantiateStreaming(fetch(wasmPath).then(counted), imports)
+      ? WebAssembly.instantiateStreaming(Module.rb3xFetchOk(wasmPath).then(counted), imports)
           .then(function (res) { successCallback(res.instance, res.module); })
           .catch(function (err) {
             console.warn('[rb3x-pre] instantiateStreaming failed (' + err + '); arrayBuffer fallback');
             return viaArrayBuffer();
           })
       : viaArrayBuffer();
-    p.catch(function (err) { console.error('[rb3x-pre] instantiateWasm failed: ' + err); });
+    p.catch(function (err) {
+      console.error('[rb3x-pre] instantiateWasm failed: ' + err);
+      if (typeof window !== 'undefined' && window.rb3xBoot) window.rb3xBoot.fail('Could not start the game code: ' + err +
+        '\n\nThe download of rb3-app.wasm failed or was damaged. Check the connection and reload.');
+    });
     return {}; // exports arrive through successCallback
   };
 })();

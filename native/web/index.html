@@ -2,6 +2,7 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Rock Band 3 (Xbox 360)</title>
+<link rel="icon" href="data:,">
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:#000;color:#ddd;overflow:hidden;
@@ -53,6 +54,26 @@ html,body{margin:0;height:100%;background:#000;color:#ddd;overflow:hidden;
   border-radius:4px;background:#222;font:12px/1.6 ui-monospace,monospace;color:#eee}
 #help p{margin:10px 0 0;color:#aaa;font-size:13px}
 #help .close{float:right;background:none;border:0;color:#aaa;font-size:20px;cursor:pointer;line-height:1}
+#ctl button:focus-visible,#loading button:focus-visible{outline:2px solid #e8a31a;outline-offset:2px}
+/* Data indicator (rb3x-web9): after the overlay leaves at the first drawn frame, a slim bar and
+   a corner label over the game's own boot frames until the title screen; later, whenever a
+   game read has waited on the network for over 0.4 s (a song or venue load). */
+#dl{position:absolute;left:0;right:0;bottom:0;z-index:4;pointer-events:none;opacity:0;transition:opacity .3s}
+#dl.on{opacity:1}
+#dl b{position:absolute;left:10px;bottom:10px;font:600 12px/1.3 system-ui,sans-serif;color:#eee;
+  background:rgba(0,0,0,.6);border-radius:4px;padding:3px 7px}
+#dl i{display:block;height:3px;width:0;background:#e8a31a;transition:width .3s}
+#dl.indet i{width:100%;background:linear-gradient(90deg,transparent,#e8a31a,transparent);background-size:40% 100%;
+  background-repeat:no-repeat;animation:dlslide 1.2s linear infinite}
+@keyframes dlslide{0%{background-position:-40% 0}100%{background-position:140% 0}}
+/* Reconnect notice (rb3x-web9): while a data request is being retried. */
+#net{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:25;display:none;
+  background:rgba(60,40,0,.92);color:#fe8;border:1px solid #a80;border-radius:6px;padding:6px 12px;font:13px system-ui,sans-serif}
+#net.on{display:block}
+#loading .btns{display:none;gap:10px}
+#loading.neterr .btns{display:flex}
+#loading .btns button{background:#e8a31a;color:#000;border:0;border-radius:6px;padding:8px 16px;font:600 14px system-ui,sans-serif;cursor:pointer}
+#loading .btns button.alt{background:#333;color:#eee}
 </style></head>
 <body>
 <div id="stage"><div id="box">
@@ -63,8 +84,11 @@ html,body{margin:0;height:100%;background:#000;color:#ddd;overflow:hidden;
     <div id="bar" class="indet"><i></i></div>
     <div id="stagetext">Starting</div>
     <div id="errtext"></div>
+    <div class="btns"><button id="netretry" type="button">Try again</button><button id="netreload" class="alt" type="button">Reload the page</button></div>
   </div>
+  <div id="dl"><i></i><b></b></div>
 </div></div>
+<div id="net" role="status" aria-live="polite"></div>
 <div id="ctl">
   <button id="helpbtn" type="button" title="Controls (H)">? Keys</button>
   <button id="fsbtn" type="button" title="Fullscreen (F2, or double-click the game)">Fullscreen</button>
@@ -87,7 +111,9 @@ html,body{margin:0;height:100%;background:#000;color:#ddd;overflow:hidden;
     <p>A gamepad works too: plug it in and press a button. An Xbox 360 Rock Band guitar works as a
       gamepad where the system has a driver for it; in Chrome without one (macOS), use the
       &ldquo;USB guitar&rdquo; button in the bottom-right corner.</p>
-    <p>Saves stay in this browser. Press any key or click to close.</p>
+    <p>With a controller connected, the controller is the first player and the keyboard moves to
+      the next free controller slot, so it is a second player there: play with one or the other.</p>
+    <p>Saves stay in this browser. Press any key or click to close (that key does nothing in the game).</p>
   </div>
 </div>
 <script>
@@ -142,7 +168,7 @@ var rb3xBoot = (function () {
   B.fail = function (what) {
     if (failed) return;
     failed = true; B.failed = String(what); clearInterval(iv);
-    el.classList.remove('gone'); el.classList.add('error');
+    el.classList.remove('gone', 'neterr'); el.classList.add('error');
     el.querySelector('h1').textContent = 'The game stopped';
     txt.textContent = shown ? 'during: ' + stage : 'while running';
     err.textContent = String(what) + '\n\nReload the page to start again. Saves made before this point are kept.' +
@@ -153,7 +179,8 @@ var rb3xBoot = (function () {
     // First visit: the key help opens over the title screen (not over the ESRB and
     // autosave notices App::App draws first, which ask to be read).
     if (!B.helpOffered && t.indexOf('screen=splash_screen transition=none') !== -1) {
-      B.helpOffered = true;
+      B.helpOffered = true; B.titleMs = Math.round(performance.now() - t0);
+      console.log('[rb3x-page] title screen at ' + B.titleMs + ' ms');
       if (window.rb3xShowHelpFirstVisit) window.rb3xShowHelpFirstVisit();
     }
     if (!shown || failed) return;
@@ -162,12 +189,84 @@ var rb3xBoot = (function () {
     else if (t.indexOf('rb3x-web: WebGPU device ready') === 0) B.set('Loading game data');
     else if (t.indexOf('rb3x-web: WebGPU device NOT ready') === 0) B.fail('No WebGPU device was created (timed out after 20 s).');
   };
+  // Network give-up panel (rb3x-web9): the same box as the error panel, but not latched:
+  // "Try again" resumes the suspended reads (Module.rb3xNetRetry) and puts the page back.
+  var netShown = false, saved = null;
+  B.netPanel = function (show, why, what) {
+    if (failed || show === netShown) return;
+    netShown = show;
+    var h1 = el.querySelector('h1');
+    if (show) {
+      saved = { cls: el.className, h1: h1.innerHTML, txt: txt.textContent };
+      el.classList.remove('gone'); el.classList.add('error', 'neterr');
+      h1.textContent = 'Lost the connection to the game server';
+      txt.textContent = 'while reading ' + (what || 'game data');
+      err.textContent = why + '\n\nThe game is paused where it was. "Try again" carries on from the same ' +
+        'place once the server answers; reloading starts over (saves are kept).';
+      var rb = document.getElementById('netretry'); if (rb) rb.focus();
+    } else if (saved) {
+      el.className = saved.cls; h1.innerHTML = saved.h1; txt.textContent = saved.txt; err.textContent = '';
+      document.getElementById('milo-canvas').focus();
+    }
+  };
   return B;
 })();
 window.rb3xBoot = rb3xBoot;
+document.getElementById('netretry').onclick = function () { if (window.rb3xNetRetry) window.rb3xNetRetry(); };
+document.getElementById('netreload').onclick = function () { location.reload(); };
+// Reconnect notice: rb3x_pre.js's rb3xFetchRetry calls this on every change.
+window.rb3xNetChanged = function (n) {
+  var box = document.getElementById('net');
+  if (n.gaveUp) { box.classList.remove('on'); rb3xBoot.netPanel(true, n.gaveUp, n.lastWhat); return; }
+  rb3xBoot.netPanel(false);
+  if (n.retrying > 0) {
+    box.textContent = 'Reconnecting to the server\u2026 (' + n.lastErr + ')';
+    box.classList.add('on');
+  } else box.classList.remove('on');
+};
+// ---- Data indicator (rb3x-web9) ----------------------------------------------------
+// The overlay leaves at the first drawn frame (~3.5 MB in), but the title needs ~70 MB:
+// 10 s on loopback, 47 s at 20 Mbit/s. Until the title screen is up, a slim bar along the
+// bottom of the game and a corner label count the game data read; the game's own boot
+// frames (the ESRB and autosave notices, which ask to be read) stay visible, which a full
+// overlay would hide. After the title the same strip shows only while a game read has
+// been waiting on the network for over 0.4 s (song and venue loads on a slow link).
+(function () {
+  var dl = document.getElementById('dl'), bar = dl.firstElementChild, lab = dl.lastElementChild;
+  var TITLE_MB = 70, offAt = 0, epBytes = -1;
+  setInterval(function () {
+    var M = window.Module || {}, ark = M.__rb3xArk, n = M.rb3xNet, now = performance.now();
+    var mb = ark ? (ark.bytes + (ark.pcBytes || 0)) / 1048576 : 0;
+    var on = false;
+    if (rb3xBoot.failed) on = false;
+    else if (rb3xBoot.firstFrameMs && !rb3xBoot.titleMs) {
+      on = true; dl.classList.remove('indet');
+      bar.style.width = (Math.min(0.97, mb / TITLE_MB) * 100).toFixed(1) + '%';
+      lab.textContent = 'Loading game data ' + mb.toFixed(0) + ' / ~' + TITLE_MB + ' MB';
+    } else if (rb3xBoot.titleMs && n) {
+      if (n.waiting > 0 && now - n.waitSince > 400) {
+        if (epBytes < 0) epBytes = mb;
+        offAt = now + 600;
+      }
+      if (now < offAt) {
+        on = true; dl.classList.add('indet'); bar.style.width = '';
+        lab.textContent = 'Loading ' + (mb - epBytes).toFixed(1) + ' MB';
+      } else epBytes = -1;
+    }
+    dl.classList.toggle('on', on);
+  }, 250);
+})();
 if (!navigator.gpu) {
   rb3xBoot.fail('This browser has no WebGPU. The game needs a browser with WebGPU and ' +
     'WebAssembly JSPI: a current Chrome or Edge on desktop.');
+} else if (typeof WebAssembly !== 'object' || typeof WebAssembly.Suspending !== 'function' ||
+           typeof WebAssembly.promising !== 'function') {
+  // rb3x-web9: the game code needs JSPI (WebAssembly.Suspending / promising): every data
+  // read suspends it. Without JSPI rb3-app.js threw at load and the page sat on
+  // "Downloading game code" for good.
+  rb3xBoot.fail('This browser has WebGPU but not WebAssembly JSPI (WebAssembly.Suspending), ' +
+    'which the game needs to read its data. Use a current desktop Chrome or Edge (version 137 or ' +
+    'newer has JSPI on by default). Browsers that have WebGPU without JSPI cannot run it yet.');
 }
 // First presented frame: the engine acquires the canvas texture once per frame it draws.
 (function () {
@@ -295,14 +394,22 @@ addEventListener('unhandledrejection', function (e) {
   // Window capture runs before the game's document listeners. F2 and H are bound by
   // nothing in the game (engine map: arrows, WASD, Enter, Esc, Backspace, Space, Tab,
   // Q E Z C X Y; rb3-app: 1-5, A S D F G, J K); they are not passed on. Any other key
-  // closes an open help panel and still reaches the game.
+  // closes an open help panel and does not reach the game.
   addEventListener('keydown', function (e) {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (e.code === 'F2') { e.preventDefault(); e.stopImmediatePropagation(); toggleFs(); return; }
     if ((e.code === 'KeyH' || e.code === 'F1') && !window._miloTextCapture) {
       e.preventDefault(); e.stopImmediatePropagation(); setHelp(!help.classList.contains('open')); return;
     }
-    if (help.classList.contains('open')) setHelp(false);
+    // rb3x-web9: the key that closes the help is swallowed (at the hub, Enter closed the
+    // help AND selected PLAY NOW); its keyup is swallowed too.
+    if (help.classList.contains('open')) {
+      e.preventDefault(); e.stopImmediatePropagation(); setHelp(false); swallowUp[e.code] = 1; return;
+    }
+  }, true);
+  var swallowUp = {};
+  addEventListener('keyup', function (e) {
+    if (swallowUp[e.code]) { delete swallowUp[e.code]; e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
   window.rb3xShowHelpFirstVisit = function () {
     if (rb3xQ.get('help') === '0') return;
