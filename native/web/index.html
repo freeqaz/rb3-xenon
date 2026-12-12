@@ -165,11 +165,11 @@ var rb3xBoot = (function () {
     clearInterval(iv); el.classList.add('gone');
     console.log('[rb3x-page] first game frame at ' + B.firstFrameMs + ' ms; loading overlay hidden');
   };
-  B.fail = function (what) {
+  B.fail = function (what, title) {
     if (failed) return;
     failed = true; B.failed = String(what); clearInterval(iv);
     el.classList.remove('gone', 'neterr'); el.classList.add('error');
-    el.querySelector('h1').textContent = 'The game stopped';
+    el.querySelector('h1').textContent = title || 'The game stopped';
     txt.textContent = shown ? 'during: ' + stage : 'while running';
     err.textContent = String(what) + '\n\nReload the page to start again. Saves made before this point are kept.' +
       '\nDetails are in the browser console (F12).';
@@ -201,8 +201,9 @@ var rb3xBoot = (function () {
       el.classList.remove('gone'); el.classList.add('error', 'neterr');
       h1.textContent = 'Lost the connection to the game server';
       txt.textContent = 'while reading ' + (what || 'game data');
-      err.textContent = why + '\n\nThe game is paused where it was. "Try again" carries on from the same ' +
-        'place once the server answers; reloading starts over (saves are kept).';
+      err.textContent = why + '\n\n' + (B.firstFrameMs
+        ? 'The game is paused where it was. "Try again" carries on from the same place once the server answers; reloading starts over (saves are kept).'
+        : '"Try again" retries the download once the server answers; reloading starts over.');
       var rb = document.getElementById('netretry'); if (rb) rb.focus();
     } else if (saved) {
       el.className = saved.cls; h1.innerHTML = saved.h1; txt.textContent = saved.txt; err.textContent = '';
@@ -258,7 +259,7 @@ window.rb3xNetChanged = function (n) {
 })();
 if (!navigator.gpu) {
   rb3xBoot.fail('This browser has no WebGPU. The game needs a browser with WebGPU and ' +
-    'WebAssembly JSPI: a current Chrome or Edge on desktop.');
+    'WebAssembly JSPI: a current Chrome or Edge on desktop.', 'This browser cannot run the game');
 } else if (typeof WebAssembly !== 'object' || typeof WebAssembly.Suspending !== 'function' ||
            typeof WebAssembly.promising !== 'function') {
   // rb3x-web9: the game code needs JSPI (WebAssembly.Suspending / promising): every data
@@ -266,7 +267,8 @@ if (!navigator.gpu) {
   // "Downloading game code" for good.
   rb3xBoot.fail('This browser has WebGPU but not WebAssembly JSPI (WebAssembly.Suspending), ' +
     'which the game needs to read its data. Use a current desktop Chrome or Edge (version 137 or ' +
-    'newer has JSPI on by default). Browsers that have WebGPU without JSPI cannot run it yet.');
+    'newer has JSPI on by default). Browsers that have WebGPU without JSPI cannot run it yet.',
+    'This browser cannot run the game');
 }
 // First presented frame: the engine acquires the canvas texture once per frame it draws.
 (function () {
