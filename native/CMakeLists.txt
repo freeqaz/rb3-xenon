@@ -2950,6 +2950,14 @@ if(RB3X_BUILD_ENGINE)
         ${CMAKE_SOURCE_DIR}/src/rb3_app_gates.cpp
         ${CMAKE_SOURCE_DIR}/src/rb3_app_determinism.cpp
         ${CMAKE_SOURCE_DIR}/src/rb3_app_mic_native.cpp)
+    if(EMSCRIPTEN)
+        # rb3x-web: the browser-only boot steps (async WebGPU device before App).
+        list(APPEND _rb3_app_all ${CMAKE_SOURCE_DIR}/src/rb3_app_web.cpp
+            # The movie system hands out WebMovieImpl on the web
+            # (rb3_app_native_glue.cpp); the engine keeps its body out of
+            # libmilo-engine.a (dc3 compiles its own), so rb3-app compiles it.
+            ${MILO_ENGINE_PATH}/src/platform/WebMovieImpl.cpp)
+    endif()
     rb3_add_executable(rb3-app ${_rb3_app_all})
     list(APPEND MILO_TARGETS rb3-app)
     # RB3_NATIVE_PRESENCEMGR: the real PresenceMgr.cpp is linked (App::App calls

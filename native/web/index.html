@@ -3,12 +3,13 @@
 <title>rb3-xenon web</title>
 <style>html,body{margin:0;background:#000;color:#ccc;font:12px monospace}
 canvas{width:1280px;max-width:100vw;aspect-ratio:16/9;display:block}</style></head>
-<body><canvas id="canvas" width="1280" height="720" tabindex="0"></canvas>
+<body><canvas id="milo-canvas" width="1280" height="720" tabindex="0"></canvas>
 <script>
 // rb3-xenon web dev page (rb3x-web). Query: ?env=RB3_APP_RUN=1;RB3_APP_FRAMES=600  ?args=...
+// The canvas id is the engine default MILO_WEB_CANVAS_SELECTOR (#milo-canvas): GpuDevice_Web.cpp sits in libmilo-engine.a, so a per-target selector does not reach it.
 window.rb3xLog = [];
 var Module = {
-  canvas: document.getElementById('canvas'),
+  canvas: document.getElementById("milo-canvas"),
   locateFile: function (p) { return '/build/' + p; },
   print: function (t) { window.rb3xLog.push(t); console.log(t); },
   printErr: function (t) { window.rb3xLog.push(t); console.warn(t); },

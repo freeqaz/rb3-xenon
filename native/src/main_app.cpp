@@ -759,6 +759,13 @@ int main(int argc, char **argv) {
     // engine's text default routes atlas alpha into colour, which drew the
     // coloured button and icon glyphs (Y/A/RB, star, mic) as white discs.
     SetGameGlyphAtlasesKeepRGB(true);
+#ifdef __EMSCRIPTEN__
+    extern bool Rb3AppWebGpuPreInit(); // rb3_app_web.cpp
+    if (!Rb3AppWebGpuPreInit()) {
+        fprintf(stderr, "rb3-app: no WebGPU device\n");
+        return 3;
+    }
+#endif
     App *app = new App(appArgc, appArgv);
     rb3_app_gate("App::App.complete");
     Rb3AppApplyBreakneckDeluxeDefault(); // rb3_app_native_glue.cpp (Deluxe: track speeds x1.5)
