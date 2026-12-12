@@ -7,8 +7,8 @@
 html,body{margin:0;height:100%;background:#000;color:#ddd;overflow:hidden;
   font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
 /* The game's box: the largest 16:9 rectangle that fits the window (letterboxed
-   on black), centred. The canvas fills the box; its backing buffer is chosen
-   by the resizer below (?maxrows). */
+   on black), centred. The canvas fills the box; its buffer stays 1280x720
+   (see "Canvas buffer" below). */
 #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
 #box{position:relative;
   --w:calc(100vw - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px));
@@ -92,9 +92,8 @@ html,body{margin:0;height:100%;background:#000;color:#ddd;overflow:hidden;
 </div>
 <script>
 // rb3-xenon web page (rb3x-web). Query: ?env=NAME=V;NAME2=V2 (RB3_*/MILO_*), ?args=...,
-// ?debug=true (debug build), ?maxrows=N (canvas buffer rows; default 720 = the game's own
-// 1280x720 frame scaled to the window; 0 = follow the window), ?help=0 (no help on first
-// visit), ?log=all (echo every stderr line to the console; see rb3xLogReport()).
+// ?debug=true (debug build), ?help=0 (no help on first visit), ?log=all (echo every
+// stderr line to the console; see rb3xLogReport()).
 // The canvas id is the engine default MILO_WEB_CANVAS_SELECTOR (#milo-canvas): GpuDevice_Web.cpp
 // sits in libmilo-engine.a, so a per-target selector does not reach it.
 var rb3xQ = new URLSearchParams(location.search);
@@ -255,32 +254,20 @@ addEventListener('unhandledrejection', function (e) {
 });
 
 // ---- Canvas buffer --------------------------------------------------------------
-// The CSS box always fills the window at 16:9. The backing buffer: by default the
-// game's own 1280x720 frame, scaled to the box by the browser (the UI and the
-// renderer are laid out for 1280x720, and the frame cost does not grow with the
-// window). ?maxrows=N (N > 0) makes the buffer follow the box in device pixels, at
-// most N rows (and at least 360); ?maxrows=0 follows with no cap. The engine resizes
-// its WebGPU surface when canvas.width/height change (WgpuRnd::BeginDrawing, web arm).
+// The CSS box fills the window at 16:9; the backing buffer stays the game's own
+// 1280x720 frame and the browser scales it into the box. A buffer that follows the
+// window is NOT offered: measured 2026-12-12 (SLICE8.md), a 1920x1080 buffer drew the
+// 1280x720 frame in its top-left corner, because rb3-app brings the WebGPU device up
+// itself (rb3_app_web.cpp) without the engine's present scaling (outputFollowsTarget /
+// logical size) that a following buffer needs. Until that exists, 1280x720 it is.
 (function () {
   var canvas = document.getElementById('milo-canvas');
-  var mr = parseInt(rb3xQ.get('maxrows'), 10);
-  var follow = isFinite(mr) && mr !== 720;
-  var maxRows = follow ? Math.max(0, mr) : 720;
-  function apply() {
+  function info() {
     var r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
-    var rows = 720;
-    if (follow && r.height > 0) {
-      rows = Math.round(Math.min(r.height * dpr, r.width * dpr * 9 / 16));
-      if (maxRows > 0) rows = Math.min(rows, maxRows);
-      rows = Math.max(360, rows);
-    }
-    var h = rows, w = Math.round(rows * 16 / 9);
-    window.rb3xCanvasInfo = { box: [Math.round(r.width * dpr), Math.round(r.height * dpr)], buffer: [w, h], dpr: dpr, maxRows: maxRows, follow: follow };
-    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    window.rb3xCanvasInfo = { box: [Math.round(r.width * dpr), Math.round(r.height * dpr)], buffer: [canvas.width, canvas.height], dpr: dpr };
   }
-  apply();
-  addEventListener('resize', apply);
-  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(apply).observe(canvas);
+  info();
+  addEventListener('resize', info);
 })();
 
 // ---- Fullscreen, help, corner controls --------------------------------------------
