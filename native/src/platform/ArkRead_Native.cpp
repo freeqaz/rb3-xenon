@@ -68,10 +68,11 @@ EM_ASYNC_JS(int, rb3xArkFetch, (const char *urlC, double offset, int length, voi
                                                       pcHits: 0, pcBytes: 0, pcPuts: 0, pcPending: 0, pcEvicted: 0, files: {} });
     var envOr = function (n, d) { return (typeof ENV !== 'undefined' && ENV[n] !== undefined) ? ENV[n] : d; };
     if (st.raN === undefined) st.raN = Math.max(0, parseInt(envOr('RB3_WEB_ARK_READAHEAD', '0'), 10) || 0);
-    // Chunk size (RB3_WEB_ARK_CHUNK_KB, default 1024) and the gzip route (RB3_WEB_ARK_GZIP, default
+    // Chunk size (RB3_WEB_ARK_CHUNK_KB, default 256: to the main hub 1 MiB chunks fetched 141 MiB
+    // to read 101.5, 256 KiB chunks 113 MiB in 2.9x the requests, slice 6) and the gzip route (RB3_WEB_ARK_GZIP, default
     // 1: chunks come from zdata/... as gzip-encoded 200s, else plain Range requests to data/...).
     if (st.C === undefined) {
-        st.C = Math.max(64, parseInt(envOr('RB3_WEB_ARK_CHUNK_KB', '1024'), 10) || 1024) * 1024;
+        st.C = Math.max(64, parseInt(envOr('RB3_WEB_ARK_CHUNK_KB', '256'), 10) || 256) * 1024;
         st.gz = envOr('RB3_WEB_ARK_GZIP', '1') !== '0';
     }
     var C = st.C, MAXCHUNKS = Math.floor(96 * 1048576 / C);
@@ -93,7 +94,7 @@ EM_ASYNC_JS(int, rb3xArkFetch, (const char *urlC, double offset, int length, voi
     var fst = st.files[url] || (st.files[url] = { net: [], pc: 0, used: {} });
     var c0 = Math.floor(offset / C), c1 = Math.floor((offset + length - 1) / C);
     var key = function (c) { return url + '#' + c; };
-    var pkey = function (c) { return new URL(vurl + (ver ? '&' : '?') + 'c=' + c + (C !== 1048576 ? '&cs=' + C : ''), location.href).href; };
+    var pkey = function (c) { return new URL(vurl + (ver ? '&' : '?') + 'c=' + c + '&cs=' + C, location.href).href; };
     var chunkLen = function (c) { return fsize ? Math.min(C, fsize - c * C) : -1; };
     var persist = function (c, piece) {
         if (!pc || chunkLen(c) !== piece.length) return;
@@ -101,7 +102,7 @@ EM_ASYNC_JS(int, rb3xArkFetch, (const char *urlC, double offset, int length, voi
         st.pcPending++;
         pc.put(k, new Response(piece.slice())).then(function () {
             st.pcPuts++; st.pcKeys.push(k);
-            while (st.pcKeys.length > st.pcCap) { st.pcEvicted++; pc.delete(st.pcKeys.shift()); }
+            while (st.pcKeys.length > st.pcCap * 1048576 / C) { st.pcEvicted++; pc.delete(st.pcKeys.shift()); }
         }).catch(function (e) { if (!st.pcWarned) { st.pcWarned = 1; console.warn('rb3xArkFetch: cache put failed: ' + e); } })
           .finally(function () { st.pcPending--; });
     };
