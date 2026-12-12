@@ -65,13 +65,40 @@
 EM_ASYNC_JS(int, rb3xArkFetch, (const char *urlC, double offset, int length, void *dst), {
     var url = UTF8ToString(urlC);
     var C = 1 << 20, MAXCHUNKS = 96;
-    var st = Module.__rb3xArk || (Module.__rb3xArk = { lru: new Map(), pend: new Map(), reqs: 0, bytes: 0, waits: 0, waitMs: 0, ra: 0, raHits: 0 });
-    if (st.raN === undefined) {
-        var v = (typeof ENV !== 'undefined' && ENV['RB3_WEB_ARK_READAHEAD'] !== undefined) ? ENV['RB3_WEB_ARK_READAHEAD'] : '0';
-        st.raN = Math.max(0, parseInt(v, 10) || 0);
+    var st = Module.__rb3xArk || (Module.__rb3xArk = { lru: new Map(), pend: new Map(), reqs: 0, bytes: 0, waits: 0, waitMs: 0, ra: 0, raHits: 0,
+                                                      pcHits: 0, pcBytes: 0, pcPuts: 0, pcPending: 0, pcEvicted: 0, files: {} });
+    var envOr = function (n, d) { return (typeof ENV !== 'undefined' && ENV[n] !== undefined) ? ENV[n] : d; };
+    if (st.raN === undefined) st.raN = Math.max(0, parseInt(envOr('RB3_WEB_ARK_READAHEAD', '0'), 10) || 0);
+    if (st.pc === undefined) {
+        // Persistent chunk cache (slice 6): every 1 MiB chunk fetched is also put in the
+        // Cache API store 'rb3x-ark-v1', keyed by the file's manifest-stamped URL + chunk,
+        // so a later visit reads it from disk instead of the network. RB3_WEB_ARK_CACHE_MB
+        // caps it (default 2048; 0 = off, the HTTP cache then holds the stamped Range
+        // responses as best it can). Oldest-inserted chunks are evicted first.
+        st.pcCap = Math.max(0, parseInt(envOr('RB3_WEB_ARK_CACHE_MB', '2048'), 10) || 0);
+        st.pc = (st.pcCap > 0 && typeof caches !== 'undefined') ? caches.open('rb3x-ark-v1').then(function (cache) {
+            return cache.keys().then(function (ks) { st.pcKeys = ks.map(function (r) { return r.url; }); st.pcStart = st.pcKeys.length; return cache; });
+        }).catch(function (e) { console.warn('rb3xArkFetch: no persistent cache: ' + e); return null; }) : Promise.resolve(null);
     }
+    var pc = await st.pc;
+    var ver = (Module.__rb3xVer && Module.__rb3xVer[url]) || '';
+    var fsize = (Module.__rb3xSize && Module.__rb3xSize[url]) || 0;
+    var vurl = ver ? url + '?v=' + ver : url;
+    var fst = st.files[url] || (st.files[url] = { net: [], pc: 0, used: {} });
     var c0 = Math.floor(offset / C), c1 = Math.floor((offset + length - 1) / C);
     var key = function (c) { return url + '#' + c; };
+    var pkey = function (c) { return new URL(vurl + (ver ? '&' : '?') + 'c=' + c, location.href).href; };
+    var chunkLen = function (c) { return fsize ? Math.min(C, fsize - c * C) : -1; };
+    var persist = function (c, piece) {
+        if (!pc || chunkLen(c) !== piece.length) return;
+        var k = pkey(c);
+        st.pcPending++;
+        pc.put(k, new Response(piece.slice())).then(function () {
+            st.pcPuts++; st.pcKeys.push(k);
+            while (st.pcKeys.length > st.pcCap) { st.pcEvicted++; pc.delete(st.pcKeys.shift()); }
+        }).catch(function (e) { if (!st.pcWarned) { st.pcWarned = 1; console.warn('rb3xArkFetch: cache put failed: ' + e); } })
+          .finally(function () { st.pcPending--; });
+    };
     var put = function (k, piece) {
         st.lru.set(k, piece);
         while (st.lru.size > MAXCHUNKS) st.lru.delete(st.lru.keys().next().value);
@@ -79,13 +106,17 @@ EM_ASYNC_JS(int, rb3xArkFetch, (const char *urlC, double offset, int length, voi
     // One Range request for chunks [a, b]; resolves to the bytes, fills the LRU.
     var fetchRun = function (a, b) {
         var from = a * C, to = (b + 1) * C - 1;
-        return fetch(url, { headers: { Range: 'bytes=' + from + '-' + to } }).then(function (r) {
+        // With the persistent cache on, keep the bytes out of the HTTP cache (no second copy on disk).
+        return fetch(vurl, { headers: { Range: 'bytes=' + from + '-' + to }, cache: pc ? 'no-store' : 'default' }).then(function (r) {
             if (r.status !== 206 && r.status !== 200) throw new Error('HTTP ' + r.status);
             return r.arrayBuffer().then(function (ab) {
                 var buf = new Uint8Array(ab);
                 if (r.status === 200) buf = buf.subarray(from, to + 1);
                 st.reqs++; st.bytes += buf.length;
-                for (var k = a; k <= b; k++) put(key(k), buf.subarray((k - a) * C, Math.min(buf.length, (k - a + 1) * C)));
+                for (var k = a; k <= b; k++) {
+                    var piece = buf.subarray((k - a) * C, Math.min(buf.length, (k - a + 1) * C));
+                    put(key(k), piece); persist(k, piece); fst.net.push(k);
+                }
                 return buf;
             });
         });
@@ -111,6 +142,17 @@ EM_ASYNC_JS(int, rb3xArkFetch, (const char *urlC, double offset, int length, voi
     }
     var c = c0;
     try {
+        if (pc) {
+            for (c = c0; c <= c1; c++) {
+                if (have[c] || st.pend.has(key(c))) continue;
+                var hit = await pc.match(pkey(c));
+                if (!hit) continue;
+                var hb = new Uint8Array(await hit.arrayBuffer());
+                if (hb.length !== chunkLen(c)) continue;
+                have[c] = hb; put(key(c), hb); st.pcHits++; st.pcBytes += hb.length; fst.pc++;
+            }
+            c = c0;
+        }
         while (c <= c1) {
             if (have[c]) { c++; continue; }
             var pk = st.pend.get(key(c));
@@ -140,6 +182,8 @@ EM_ASYNC_JS(int, rb3xArkFetch, (const char *urlC, double offset, int length, voi
         var lo = c === c0 ? offset - c * C : 0;
         var hi = Math.min(b.length, c === c1 ? offset + length - c * C : C);
         if (hi <= lo) break;
+        var u = fst.used[c] || (fst.used[c] = new Uint8Array(256)); // 4 KiB pages read, for rb3xArkReport
+        for (var pg = lo >> 12; pg <= (hi - 1) >> 12; pg++) u[pg] = 1;
         HEAPU8.set(b.subarray(lo, hi), dst + out);
         out += hi - lo;
     }
