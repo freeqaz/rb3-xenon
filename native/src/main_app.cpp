@@ -581,7 +581,9 @@ void LogOptions() {
 // st= its state (2 playing, 3 stopped), fb= the native wall-clock fallback flag and wall= its
 // detection timer; s2t= Game::GetSongToTaskMgrMs; d.song-audio and d.raw-timer are the two
 // differences a pause must leave unchanged. Read-only (the probe Splits two running Timers,
-// which only folds elapsed cycles, as every Ms() read does).
+// which only folds elapsed cycles, as every Ms() read does), but it reads the clock, and under
+// RB3_APP_DETERMINISTIC every clock read is a virtual tick on a wall-second cadence, so a
+// deterministic walk with this log on is not state-identical to one without: leave it off there.
 void LogPauseClock() {
     static const bool on = [] {
         const char *v = getenv("RB3_APP_PAUSE_CLOCK_LOG");
