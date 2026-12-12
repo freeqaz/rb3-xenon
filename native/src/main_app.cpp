@@ -40,6 +40,22 @@
 //                        options; Deluxe: no dx_settings.dta) and the stored
 //                        choice is restored at boot, so turning it off sticks
 //                        (rb3_app_native_glue.cpp Rb3AppApplyBreakneckDefault).
+// Input in a window (rb3_app_joypad.cpp; the key table is printed when the
+// window opens and is in README.md):
+//   the keyboard is a controller of its own, on the first pad no controller
+//   (CRKD guitar, drum kit, GLFW gamepad) owns, connected but not joined:
+//   Enter (A, green) or Space (Start) joins it through the overshell, so a
+//   guitar player and a keyboard player can play together.
+//   RB3_APP_KEYBOARD_KIND=K  the keyboard pad's kind: guitar (default),
+//                        gamepad, drums, keys or proguitar.
+//   RB3_APP_JOYPAD_KIND=K    a GLFW gamepad's kind (and headless, the
+//                        MILO_INPUT_SCRIPT pad 0's): default gamepad.
+//   Menus: arrows = D-pad, Enter = A, Esc/Backspace = B, X, Y, Q/E = LB/RB,
+//   Z/C = LT/RT, Space = Start, Tab = Back. A guitar keyboard in a song adds
+//   1-5 or A S D F G = green..orange frets and J/K = strum up/down (arrows
+//   Up/Down strum too); Tab = overdrive, Space = pause. Ctrl+Q quits.
+//   RB3_APP_FAKE_INSTRUMENT=guitar|drums (test seam): an idle CRKD guitar or
+//                        drum kit on pad 0.
 // A gate that checks state after an init step (rb3_app_gates.cpp) and finds it
 // wrong prints `[FAIL]`, then `RESULT: GATE FAILED (<what>)`, rc 7.
 #include <cstdio>
@@ -151,6 +167,7 @@ void rb3_app_determinism_init(); // rb3_app_determinism.cpp (RB3_APP_DETERMINIST
 void RB3AppPlaytestFrame(int frame, double now, const char *screen, const char *next, bool changed);
 void rb3_app_determinism_frame(int frame); // rb3_app_determinism.cpp
 int RB3AppHz(); // rb3_app_determinism.cpp (RB3_APP_HZ; 0 = legacy)
+void RB3AppKeyboardInit(); // rb3_app_joypad.cpp (lane rbx-kbd)
 bool RB3AppDeterministic(); // rb3_app_determinism.cpp
 void TaskMgrSetHeadlessFixedStep(bool on); // obj/Task.cpp (HX_NATIVE)
 void UIManagerSetHeadlessFixedStep(bool on); // ui/UI.cpp (HX_NATIVE)
@@ -777,6 +794,7 @@ int main(int argc, char **argv) {
         fflush(stderr);
         _exit(0);
     }
+    RB3AppKeyboardInit(); // rb3_app_joypad.cpp: in a window, print the keys; Ctrl+Q quits
     gFrameCap = EnvInt("RB3_APP_FRAMES", 300);
     gSecondsCap = EnvInt("RB3_APP_SECONDS", 120);
     printf("rb3-app: App::App constructed; App::Run (cap %d frames, %.0f s)\n", gFrameCap,

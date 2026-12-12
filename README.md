@@ -232,10 +232,32 @@ requires TU5 data. Put the package in `orig/45410914/tu5-package` or set
 PS3 mode (USB `12BA:0100`). Click stick 2 for Start, and use Select or tilt
 for overdrive. Each connected guitar gets its own local pad.
 
-For a keyboard guitar, set `RB3_APP_JOYPAD_KIND=guitar` (the Mac play launcher
-sets this by default). Press Space for Start, Enter to confirm, and use the
-arrow keys in menus. In a song, hold 1–5 for green through orange, strum with
-J or K, and use Tab for overdrive.
+The keyboard is a controller of its own: a guitar on the first pad that no
+controller owns (pad 0 with nothing plugged in, pad 1 next to a guitar on
+pad 0). Like a second guitar on a console it is connected but not joined:
+press Enter (green) or Space (Start) to join it, so one player can play on a
+guitar and another on the keyboard. `RB3_APP_KEYBOARD_KIND` sets its kind
+(`guitar`, the default, or `gamepad`, `drums`, `keys`, `proguitar`);
+`RB3_APP_JOYPAD_KIND` sets the kind of a gamepad (the Mac play launcher sets
+`guitar`). The game prints the keys when its window opens.
+
+| Key | Button | In menus | In a song (guitar) |
+| --- | --- | --- | --- |
+| Up / Down / Left / Right | D-pad | move | Up / Down strum |
+| Enter | A | select, join | green fret |
+| Esc, Backspace | B | back | red fret |
+| Y | Y | | yellow fret |
+| X | X | | blue fret |
+| Q / E | LB / RB | page up / down | Q: orange fret |
+| Z / C | LT / RT | | |
+| Space | Start | start, join | pause |
+| Tab | Back | | overdrive |
+| 1 2 3 4 5, or A S D F G | | | green, red, yellow, blue, orange |
+| J / K | | | strum up / down |
+| Ctrl+Q | | quit | quit |
+
+The fret row and J / K work on the gameplay screens only, so menus that take
+text keep their letters.
 
 A fresh save starts with Breakneck Speed (1.5x track speed) on. Turn it
 off in the game's modifiers (TU5) or set the track speeds back to 100%
