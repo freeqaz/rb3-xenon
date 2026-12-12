@@ -101,6 +101,10 @@
 #include "meta_band/OvershellPanel.h"
 #include "meta_band/OvershellSlot.h"
 #include "meta_band/OvershellSlotState.h"
+#include "bandobj/BandWardrobe.h"
+#include "bandobj/BandCharacter.h"
+#include "rndobj/Mesh.h"
+#include "rndobj/Group.h"
 
 int RB3AppExtraPadCount(); // rb3_app_joypad.cpp (RB3_APP_EXTRA_PADS)
 
@@ -625,11 +629,97 @@ void rb3_app_determinism_init() { // ring: native-real
     fflush(stdout);
 }
 
+
+// Band prop dump (lane rbx-props, 2026-12-12). RB3_APP_PROPS_DUMP=<frame,frame,...> prints,
+// at the start of each named frame, every wardrobe target's character, its instrument
+// sub-character ("instrument", BandCharacter::mInstDir) and each instrument mesh: showing,
+// world position, bone count, and for each bone slot the bound transform's name, dir,
+// world position and whether the character's own Find(name) resolves to the same object.
+namespace {
+void PrintXfm(const char *tag, RndTransformable *t) {
+    if (!t) { printf("    %s: null\n", tag); return; }
+    const Vector3 &v = t->WorldXfm().v;
+    printf("    %s: %s dir=%s parent=%s world (%.2f %.2f %.2f)\n", tag, t->Name(),
+           t->Dir() ? t->Dir()->Name() : "-",
+           t->TransParent() ? t->TransParent()->Name() : "-", v.x, v.y, v.z);
+}
+void DumpMesh(BandCharacter *c, RndMesh *m, int depth) {
+    const Vector3 &v = m->WorldXfm().v;
+    printf("%*smesh %s dir=%s showing %d world (%.2f %.2f %.2f) parent=%s bones %d verts %d\n",
+           depth * 2, "", m->Name(), m->Dir() ? m->Dir()->Name() : "-", (int)m->Showing(), v.x, v.y, v.z,
+           m->TransParent() ? m->TransParent()->Name() : "-", m->NumBones(), m->NumVerts());
+    for (int b = 0; b < m->NumBones() && b < 6; b++) {
+        RndTransformable *bt = m->BoneTransAt(b);
+        if (!bt) { printf("%*s  bone[%d] null\n", depth * 2, "", b); continue; }
+        RndTransformable *own = c->Find<RndTransformable>(bt->Name(), false);
+        const Vector3 &bv = bt->WorldXfm().v;
+        printf("%*s  bone[%d] %s dir=%s parent=%s world (%.2f %.2f %.2f) own=%s", depth * 2, "",
+               b, bt->Name(), bt->Dir() ? bt->Dir()->Name() : "-",
+               bt->TransParent() ? bt->TransParent()->Name() : "-", bv.x, bv.y, bv.z,
+               own == bt ? "same" : (own ? "DIFFERENT" : "none"));
+        if (own && own != bt) {
+            const Vector3 &ov = own->WorldXfm().v;
+            printf(" ownworld (%.2f %.2f %.2f)", ov.x, ov.y, ov.z);
+        }
+        printf("\n");
+    }
+}
+void DumpDraw(BandCharacter *c, RndDrawable *d, int depth, int &budget) {
+    if (!d || budget-- <= 0 || depth > 6) return;
+    if (RndMesh *m = dynamic_cast<RndMesh *>(d)) { DumpMesh(c, m, depth); return; }
+    printf("%*s%s %s dir=%s showing %d\n", depth * 2, "", d->ClassName().Str(), d->Name(),
+           d->Dir() ? d->Dir()->Name() : "-", (int)d->Showing());
+    if (RndGroup *g = dynamic_cast<RndGroup *>(d)) {
+        for (int i = 0; i < (int)g->Draws().size(); i++) DumpDraw(c, g->Draws()[i], depth + 1, budget);
+    }
+}
+} // namespace
+
+void PropsDumpFrame(int frame) {
+    static const char *spec = getenv("RB3_APP_PROPS_DUMP");
+    if (!spec) return;
+    char key[32];
+    snprintf(key, sizeof key, ",%d,", frame);
+    std::string list = std::string(",") + spec + ",";
+    if (list.find(key) == std::string::npos) return;
+    printf("rb3-props: frame %d wardrobe %p\n", frame, (void *)TheBandWardrobe);
+    if (!TheBandWardrobe) { fflush(stdout); return; }
+    for (int i = 0; i < 4; i++) {
+        BandCharacter *c = TheBandWardrobe->GetCharacter(i);
+        if (!c) { printf("  target %d: null\n", i); continue; }
+        const Vector3 &v = c->WorldXfm().v;
+        printf("  target %d: %s dir=%s inst %s showing %d world (%.2f %.2f %.2f)\n", i, c->Name(),
+               c->Dir() ? c->Dir()->Name() : "-", c->InstrumentType().Str(), (int)c->Showing(), v.x, v.y, v.z);
+        PrintXfm("pelvis", c->Find<RndTransformable>("bone_pelvis.mesh", false));
+        PrintXfm("R-hand", c->Find<RndTransformable>("bone_R-hand.mesh", false));
+        PrintXfm("L-hand", c->Find<RndTransformable>("bone_L-hand.mesh", false));
+        Character *inst = c->Find<Character>("instrument", false);
+        if (!inst) { printf("    instrument: none\n"); continue; }
+        const Vector3 &iv = inst->WorldXfm().v;
+        printf("    instrument %p dir=%s showing %d world (%.2f %.2f %.2f) parent=%s draws %d lods %d\n",
+               (void *)inst, inst->Dir() ? inst->Dir()->Name() : "-", (int)inst->Showing(), iv.x, iv.y, iv.z,
+               inst->TransParent() ? inst->TransParent()->Name() : "-", inst->NumDraws(), (int)inst->Lods().size());
+        int budget = 60;
+        for (int d = 0; d < inst->NumDraws(); d++) DumpDraw(c, inst->GetDraw(d), 3, budget);
+        for (int l = 0; l < (int)inst->Lods().size(); l++) {
+            printf("      lod %d group %s\n", l, inst->Lods()[l].Group() ? inst->Lods()[l].Group()->Name() : "-");
+            if (l == 0 && inst->Lods()[l].Group()) DumpDraw(c, inst->Lods()[l].Group(), 4, budget);
+        }
+        int nm = 0;
+        for (ObjDirItr<RndMesh> it(inst, true); it != 0; ++it) {
+            if (nm++ < 40) DumpMesh(c, it, 3);
+        }
+        printf("    instrument meshes in dir: %d\n", nm);
+    }
+    fflush(stdout);
+}
+
 // Called by the SystemPoll wrapper at the start of frame `frame` (1-based).
 void rb3_app_determinism_frame(int frame) { // ring: native-real
     ArmAutoplay();
     AutoDeploy(frame);
     HeapSnapFrame(frame, Name(TheUI ? TheUI->CurrentScreen() : nullptr));
+    PropsDumpFrame(frame);
     if (!gDet) return;
     if (RB3AppHz() > 0) {
         // Lane framerate: frame N starts one frame after frame N-1, or, when frame N-1's
