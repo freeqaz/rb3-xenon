@@ -32,7 +32,7 @@
 
 static pthread_mutex_t *GetMutex(RTL_CRITICAL_SECTION *cs) {
     uintptr_t ptr = (uintptr_t)cs->Synchronization.RawEvent[0] |
-                    ((uintptr_t)cs->Synchronization.RawEvent[1] << 32);
+                    (uintptr_t)((uint64_t)cs->Synchronization.RawEvent[1] << 32);
     return (pthread_mutex_t *)ptr;
 }
 
@@ -47,7 +47,7 @@ void RtlInitializeCriticalSection(RTL_CRITICAL_SECTION *cs) {
     pthread_mutexattr_destroy(&attr);
     memset(cs, 0, sizeof(*cs));
     cs->Synchronization.RawEvent[0] = (unsigned int)(uintptr_t)mtx;
-    cs->Synchronization.RawEvent[1] = (unsigned int)((uintptr_t)mtx >> 32);
+    cs->Synchronization.RawEvent[1] = (unsigned int)((uint64_t)(uintptr_t)mtx >> 32);
     cs->LockCount = -1;
     cs->RecursionCount = 0;
     cs->OwningThread = nullptr;
@@ -80,7 +80,7 @@ void RtlLeaveCriticalSection(RTL_CRITICAL_SECTION *cs) {
 
 int RtlTryEnterCriticalSection(RTL_CRITICAL_SECTION *cs) {
     uintptr_t ptr = (uintptr_t)cs->Synchronization.RawEvent[0] |
-                    ((uintptr_t)cs->Synchronization.RawEvent[1] << 32);
+                    (uintptr_t)((uint64_t)cs->Synchronization.RawEvent[1] << 32);
     pthread_mutex_t *mtx = (pthread_mutex_t *)ptr;
     if (pthread_mutex_trylock(mtx) == 0) {
         cs->RecursionCount++;

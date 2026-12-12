@@ -312,6 +312,12 @@ void HeapSnapFrame(int frame, const char *curName) {
     malloc_zone_statistics(nullptr, &stats);
     printf("rb3-app-heap: snap %d frame %d screen %s arena %zu inuse %zu asan_live %zu\n",
            gSnapCount, frame, curName, stats.size_allocated, stats.size_in_use, asan);
+#elif defined(__EMSCRIPTEN__)
+    // emscripten's dlmalloc has the old int-field mallinfo, not glibc's mallinfo2.
+    struct mallinfo mi0 = mallinfo();
+    printf("rb3-app-heap: snap %d frame %d screen %s arena %zu inuse %zu free %zu asan_live %zu\n",
+           gSnapCount, frame, curName, (size_t)mi0.arena, (size_t)mi0.uordblks, (size_t)mi0.fordblks,
+           asan);
 #else
     struct mallinfo2 mi = mallinfo2();
     printf("rb3-app-heap: snap %d frame %d screen %s arena %zu inuse %zu mmap %zu mmapn %zu free %zu "

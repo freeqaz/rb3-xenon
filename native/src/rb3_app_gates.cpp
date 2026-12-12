@@ -846,7 +846,9 @@ void rb3_app_check_ui_sink() { // ring: native-real
 // movie is a base MovieImpl (MILO_FAIL: cached load not implemented).
 #include "movie/TexMovie.h"
 #include "obj/Task.h"
+#ifndef __EMSCRIPTEN__
 #include "platform/FFmpegMovieImpl.h"
+#endif
 #include <vector>
 #include "obj/Dir.h"
 #include "obj/DirLoader.h"
@@ -880,7 +882,17 @@ void rb3_app_check_tex_movie() { // ring: native-real
         // then TexMovie::Poll unpauses and polls the movie), at two times
         // 2 s apart on the UI clock, which the movie follows here (no audio
         // device, or a deterministic run). The clock is put back after.
+#ifdef __EMSCRIPTEN__
+        // No FFmpeg on the web: the picture check is skipped (the gate then
+        // reports frames unchanged), the open/preload checks above still run.
+        struct NoDecoder {
+            int GetDecodedWidth() const { return 0; }
+            int GetDecodedHeight() const { return 0; }
+            const unsigned char *GetRGBABuffer() const { return nullptr; }
+        } *ff = nullptr;
+#else
         FFmpegMovieImpl *ff = dynamic_cast<FFmpegMovieImpl *>(tm->GetMovie().GetImpl());
+#endif
         if (ff && open && ff->GetDecodedWidth() > 0) {
             float ui = TheTaskMgr.UISeconds();
             tm->SetShowing(true);

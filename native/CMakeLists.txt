@@ -2692,6 +2692,12 @@ if(RB3X_BUILD_ENGINE)
     # of them except AudioDevice.cpp.o's libc poll), so none is defined; a TU
     # that does name one fails to link instead of interposing libc.
     set(_rb3_app_sym_libc_names compress login logout mount poll splice wait)
+    if(EMSCRIPTEN)
+        # synth/filterdesign.cpp defines a C function `expand`. ELF lets the
+        # strong function override the weak `Symbol expand`; wasm-ld refuses
+        # the data/function type clash, so the Symbol is not generated there.
+        list(APPEND _rb3_app_sym_libc_names expand)
+    endif()
     if(APPLE)
         list(APPEND _rb3_app_sym_libc_names major minor)
         # Keep weak symbol fallbacks in the executable. dyld can otherwise
