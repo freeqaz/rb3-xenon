@@ -91,7 +91,7 @@
   // and in the Cache API store 'rb3x-ark-v1' (RB3_WEB_ARK_CACHE_MB, default 2048).
   // READ-AHEAD (rb3x-web9): each file keeps up to 4 read cursors. A read that continues
   // a cursor (starts between 4 KiB before and 64 KiB after where it ended, and moves it on) is sequential; from the 3rd
-  // sequential read on, the next RB3_WEB_ARK_READAHEAD chunks (default 4 = 1 MiB) are
+  // sequential read on, the next min(RB3_WEB_ARK_READAHEAD (default 4 = 1 MiB), chunks the run has read) are
   // requested without waiting (from the Cache API first, then the network), so a
   // stream (the song's mogg: 16 KiB reads, ~157 KB/s) finds its next chunk already
   // there instead of suspending the frame for a round trip every 256 KiB. Random reads
@@ -205,11 +205,17 @@
     // Read cursors and read-ahead, before this read waits, so the read-ahead overlaps it.
     var cur = null;
     for (var i = 0; i < fst.cur.length; i++) { var cu = fst.cur[i]; if (offset >= cu.end - 4096 && offset <= cu.end + 65536) { cur = cu; break; } }
-    if (cur) { if (offset + length > cur.end) { cur.n++; cur.end = offset + length; } }
-    else { cur = { end: offset + length, n: 1 }; fst.cur.push(cur); if (fst.cur.length > 4) fst.cur.shift(); }
-    if (st.raN > 0 && cur.n >= 3) {
+    if (cur) { if (offset + length > cur.end) { cur.n++; cur.end = offset + length; if (length > cur.maxRead) cur.maxRead = length; } }
+    else { cur = { start: offset, end: offset + length, n: 1, maxRead: length }; fst.cur.push(cur); if (fst.cur.length > 4) fst.cur.shift(); }
+    // Depth: a run of small reads (every read <= 64 KiB: a stream such as the song's mogg,
+    // 16 KiB reads) gets the full window at once. Any other run ramps: never more chunks
+    // ahead than it has already read, so a short sequential load (a small milo file) reads
+    // little or nothing past its end. Measured at 20 Mbit/s (SLICE9.md): full window for
+    // every run cost +34% bytes to the song; ramp for every run left 3 stalls at song start.
+    var depth = cur.maxRead <= 65536 ? st.raN : Math.min(st.raN, Math.floor((cur.end - cur.start) / C));
+    if (depth > 0 && cur.n >= 3) {
       var ra = [], last = fsize ? Math.floor((fsize - 1) / C) : Infinity;
-      for (var k = c1 + 1; k <= Math.min(last, c1 + st.raN); k++)
+      for (var k = c1 + 1; k <= Math.min(last, c1 + depth); k++)
         if (!st.lru.has(key(k)) && !st.pend.has(key(k))) { ra.push(k); st.raSet.add(key(k)); }
       if (ra.length) { st.ra += ra.length; load(ra); }
     }
